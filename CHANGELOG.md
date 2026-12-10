@@ -19,12 +19,12 @@ resolve. `git log` remains the complete record.
   format, as `jira attachment download --issue` does. A second attachment with
   the same name (case is ignored) gets its ID as a prefix. A failed file does
   not stop the others. The command exits 1 when a file fails, or when the
-  listing stops before its end. (#205, #204, #PR_NUMBER)
+  listing stops before its end. (#205, #204, #208)
 - `confluence attachment download <ID> --output -` (or `-o -`) writes the
   attachment bytes to stdout and nothing else. It used to create a file named
   `-`. Without `--output`, the file is named after the attachment title in the
   current directory, with the file name rules of `jira attachment download`.
-  (#205, #204, #PR_NUMBER)
+  (#205, #204, #208)
 
 ### Changed
 
@@ -35,24 +35,24 @@ resolve. `git log` remains the complete record.
   The error names the target without its query, because the target of an
   attachment carries an access token there. The hint names the typed download
   command for an attachment path, and `-i` for the full `Location` header. The
-  redirect is still not followed. (#204, #PR_NUMBER)
+  redirect is still not followed. (#204, #208)
 - `jira attachment download --output -` and
   `confluence attachment download --output -` refuse binary content when stdout
   is a terminal, with the rule of `api`. Text still goes to the terminal, and a
-  pipe or a redirect gets every byte. (#PR_NUMBER)
+  pipe or a redirect gets every byte. (#208)
 - A failed row of `jira attachment download --issue` shows the full error,
-  the cause included. (#PR_NUMBER)
+  the cause included. (#208)
 - `jira attachment download <ID>` and `confluence attachment download <ID>`
   report the attachment ID and the file path, not the file name from the
   server, so control characters in that name do not reach the terminal.
-  (#PR_NUMBER)
+  (#208)
 
 ### Fixed
 
 - `jira attachment download --issue` gave two attachments whose names differ
   only in case (`Report.pdf` and `report.pdf`) the same path. On macOS and
   Windows that is one file, so the second failed, or with `--force` replaced
-  the first. The second now gets its ID as a prefix. (#PR_NUMBER)
+  the first. The second now gets its ID as a prefix. (#208)
 
 ### Security
 
@@ -62,7 +62,7 @@ resolve. `git log` remains the complete record.
 - Update `serde_json` to 1.0.157 to correct RUSTSEC-2026-0649 (a `RawValue`
   read from a map skipped the JSON check), RUSTSEC-2026-0650 (a stack overflow
   when a `Value` is parsed from untrusted input) and RUSTSEC-2026-0659 (a non-UTF-8 error message for
-  a `bool` map key). (#PR_NUMBER)
+  a `bool` map key). (#208)
 
 ## [0.14.1] - 2026-11-21
 

@@ -1,7 +1,7 @@
 # Attachment download for Confluence, and the api redirect error
 
-Status: in progress on `fix/issue-204` (issue #204, from PR #205 and PR #206
-by georghildebrand).
+Status: in review in draft PR #208 on `fix/issue-204` (issue #204, from PR #205
+and PR #206 by georghildebrand).
 
 ## Problem
 

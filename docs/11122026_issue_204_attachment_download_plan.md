@@ -1,6 +1,6 @@
 # Plan: issue #204, attachment download and api redirects
 
-Status: in progress on `fix/issue-204` (draft pull request not open yet).
+Status: in review in draft PR #208 on `fix/issue-204`.
 
 ## Context
 
@@ -132,3 +132,4 @@ output into bug reports. The hint names `jira attachment download <ID>` for
   guard test is in `download_tests.rs`. Medium: the raw server title in the
   success message. Fixed for both commands. Low: `#PR_NUMBER` in the
   changelog, replaced after the pull request is open.
+- 11 Dec 2026: draft PR #208 opened. Changelog cites #208.
