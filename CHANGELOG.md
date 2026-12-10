@@ -16,6 +16,10 @@ resolve. `git log` remains the complete record.
 - Update `url` to 2.5.9 to correct RUSTSEC-2026-0592, a stack overflow in
   `Url::origin()` on nested `blob:` URLs. `form_urlencoded` moves to 1.2.3 with
   it. (#206)
+- Update `serde_json` to 1.0.157 to correct RUSTSEC-2026-0649 (a `RawValue`
+  read from a map skipped the JSON check), RUSTSEC-2026-0650 (a stack overflow
+  on deeply nested input) and RUSTSEC-2026-0659 (a non-UTF-8 error message for
+  a `bool` map key). (#PR_NUMBER)
 
 ## [0.14.1] - 2026-11-21
 
