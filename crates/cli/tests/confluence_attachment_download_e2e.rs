@@ -288,8 +288,8 @@ async fn a_redirect_to_the_media_host_is_followed_without_credentials() {
     );
 }
 
-/// `--page` reads every page of the listing, keeps duplicate titles apart and
-/// writes into `--dir`, creating it.
+/// `--page` reads every page of the listing, keeps duplicate titles apart
+/// (also where only the case differs) and writes into `--dir`, creating it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn page_download_fetches_all_listing_pages_into_the_directory() {
     let server = MockServer::start().await;
@@ -359,8 +359,10 @@ async fn page_download_fetches_all_listing_pages_into_the_directory() {
     );
     let target = dir.path().join("out").join("files");
     assert_eq!(std::fs::read(target.join("logo.png")).unwrap(), PNG);
+    // `Logo.png` and `logo.png` are one file on macOS and Windows, so the
+    // second gets its id as a prefix, as `jira attachment download` does.
     assert_eq!(
-        std::fs::read(target.join("Logo-att2.png")).unwrap(),
+        std::fs::read(target.join("att2-Logo.png")).unwrap(),
         b"second"
     );
     assert_eq!(std::fs::read(target.join("diagram.svg")).unwrap(), SVG);
@@ -401,9 +403,19 @@ async fn page_download_reports_a_failed_file_and_continues() {
         &["confluence", "attachment", "download", "--page", "12345"],
     );
 
-    assert!(!out.status.success());
+    assert_eq!(out.status.code(), Some(1));
+    // One row for each attachment, as `jira attachment download --issue` has.
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let failed_row = stdout
+        .lines()
+        .find(|line| line.contains("att1"))
+        .unwrap_or_else(|| panic!("no row for att1 in: {stdout}"));
+    assert!(failed_row.contains("failed"), "row: {failed_row}");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("att1"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("1 of 2 attachment(s) failed"),
+        "stderr: {stderr}"
+    );
     assert_eq!(std::fs::read(dir.path().join("ok.svg")).unwrap(), SVG);
 }
 
@@ -427,4 +439,297 @@ fn output_and_page_cannot_be_combined() {
     );
 
     assert_eq!(out.status.code(), Some(2), "clap usage error expected");
+}
+
+/// `--dir` belongs to `--page`. With an attachment id it is a usage error, not
+/// an option that clap ignores.
+#[test]
+fn dir_without_page_is_a_usage_error() {
+    let dir = TempDir::new().unwrap();
+    let config = write_config(dir.path(), "http://127.0.0.1:9");
+
+    let out = run(
+        &config,
+        dir.path(),
+        &["confluence", "attachment", "download", "att1", "--dir", "x"],
+    );
+
+    assert_eq!(out.status.code(), Some(2), "clap usage error expected");
+    assert!(!dir.path().join("x").exists());
+}
+
+/// `-o` is the short form of `--output`, as in `jira attachment download`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn short_o_is_output() {
+    let server = MockServer::start().await;
+    mount_attachment(&server, "att1", "logo.png", "logo.png", PNG).await;
+    let dir = TempDir::new().unwrap();
+    let config = write_config(dir.path(), &server.uri());
+
+    let out = run(
+        &config,
+        dir.path(),
+        &["confluence", "attachment", "download", "att1", "-o", "-"],
+    );
+
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, PNG);
+}
+
+/// The id comes from the server too. An id with a path in it must not take the
+/// file out of `--dir`, through the fallback name of an empty title or through
+/// the prefix of a duplicate title.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_path_in_the_id_does_not_escape_the_directory() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path_matcher("/wiki/api/v2/pages/12345/attachments"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [
+                detail("../../untitled", "", "/download/attachments/12345/one.bin?version=1&api=v2"),
+                detail("att2", "same.png", "/download/attachments/12345/two.bin?version=1&api=v2"),
+                detail("../../dup", "same.png", "/download/attachments/12345/three.bin?version=1&api=v2"),
+            ],
+            "_links": {}
+        })))
+        .mount(&server)
+        .await;
+    for (file, bytes) in [
+        ("one.bin", b"one".as_slice()),
+        ("two.bin", b"two".as_slice()),
+        ("three.bin", b"three".as_slice()),
+    ] {
+        Mock::given(method("GET"))
+            .and(path_matcher(format!(
+                "/wiki/download/attachments/12345/{file}"
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(bytes.to_vec()))
+            .mount(&server)
+            .await;
+    }
+
+    let root = TempDir::new().unwrap();
+    let work = root.path().join("a").join("b");
+    std::fs::create_dir_all(&work).unwrap();
+    let config = write_config(root.path(), &server.uri());
+
+    let out = run(
+        &config,
+        &work,
+        &[
+            "confluence",
+            "attachment",
+            "download",
+            "--page",
+            "12345",
+            "--dir",
+            "out",
+        ],
+    );
+
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let target = work.join("out");
+    assert_eq!(
+        std::fs::read(target.join("attachment-untitled")).unwrap(),
+        b"one"
+    );
+    assert_eq!(std::fs::read(target.join("same.png")).unwrap(), b"two");
+    assert_eq!(
+        std::fs::read(target.join("dup-same.png")).unwrap(),
+        b"three"
+    );
+    let mut names: Vec<String> = std::fs::read_dir(&target)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["attachment-untitled", "dup-same.png", "same.png"]);
+    assert!(!root.path().join("untitled").exists());
+    assert!(!root.path().join("a").join("untitled").exists());
+}
+
+/// `--page` with `--format json` gives one JSON row for each attachment, like
+/// `jira attachment download --issue`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn page_download_rows_follow_the_output_format() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path_matcher("/wiki/api/v2/pages/12345/attachments"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [
+                detail("att1", "logo.png", "/download/attachments/12345/logo.png?version=1&api=v2"),
+            ],
+            "_links": {}
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_matcher("/wiki/download/attachments/12345/logo.png"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(PNG.to_vec()))
+        .mount(&server)
+        .await;
+    let dir = TempDir::new().unwrap();
+    let config = write_config(dir.path(), &server.uri());
+
+    let out = run(
+        &config,
+        dir.path(),
+        &[
+            "--format",
+            "json",
+            "confluence",
+            "attachment",
+            "download",
+            "--page",
+            "12345",
+            "--dir",
+            "files",
+        ],
+    );
+
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rows: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "stdout is not JSON ({e}): {}",
+            String::from_utf8_lossy(&out.stdout)
+        )
+    });
+    assert_eq!(rows[0]["id"], "att1");
+    assert_eq!(rows[0]["filename"], "logo.png");
+    assert_eq!(rows[0]["size"], PNG.len());
+    assert_eq!(rows[0]["status"], "ok");
+    assert!(rows[0]["path"].as_str().unwrap().ends_with("logo.png"));
+}
+
+/// A single download to a file reports in the output format too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn single_download_result_follows_the_output_format() {
+    let server = MockServer::start().await;
+    mount_attachment(&server, "att1", "logo.png", "logo.png", PNG).await;
+    let dir = TempDir::new().unwrap();
+    let config = write_config(dir.path(), &server.uri());
+
+    let out = run(
+        &config,
+        dir.path(),
+        &[
+            "--format",
+            "json",
+            "confluence",
+            "attachment",
+            "download",
+            "att1",
+            "-o",
+            "out.png",
+        ],
+    );
+
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "stdout is not JSON ({e}): {}",
+            String::from_utf8_lossy(&out.stdout)
+        )
+    });
+    assert_eq!(result["id"], "att1");
+    assert_eq!(std::fs::read(dir.path().join("out.png")).unwrap(), PNG);
+}
+
+/// A listing that stops before its end (here, an empty page that still has a
+/// next link) must not look like a full download. The listed files are
+/// written, and the command exits 1.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_listing_that_stops_early_is_an_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path_matcher("/wiki/api/v2/pages/12345/attachments"))
+        .and(query_param("cursor", "page2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [],
+            "_links": {"next": "/wiki/api/v2/pages/12345/attachments?cursor=page3"}
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_matcher("/wiki/api/v2/pages/12345/attachments"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [
+                detail("att1", "logo.png", "/download/attachments/12345/logo.png?version=1&api=v2"),
+            ],
+            "_links": {"next": "/wiki/api/v2/pages/12345/attachments?cursor=page2"}
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_matcher("/wiki/download/attachments/12345/logo.png"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(PNG.to_vec()))
+        .mount(&server)
+        .await;
+    let dir = TempDir::new().unwrap();
+    let config = write_config(dir.path(), &server.uri());
+
+    let out = run(
+        &config,
+        dir.path(),
+        &["confluence", "attachment", "download", "--page", "12345"],
+    );
+
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("stopped before its end"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(std::fs::read(dir.path().join("logo.png")).unwrap(), PNG);
+}
+
+/// The uploader chose the title. An escape sequence in it must not reach the
+/// terminal through the success message, and not the file name either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn control_characters_in_the_title_do_not_reach_stdout() {
+    let server = MockServer::start().await;
+    mount_attachment(
+        &server,
+        "att1",
+        "\u{1b}]0;pwned\u{7}logo.png",
+        "logo.png",
+        PNG,
+    )
+    .await;
+    let dir = TempDir::new().unwrap();
+    let config = write_config(dir.path(), &server.uri());
+
+    let out = run(
+        &config,
+        dir.path(),
+        &["confluence", "attachment", "download", "att1"],
+    );
+
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!out.stdout.contains(&0x1b), "stdout: {:?}", out.stdout);
+    assert!(!out.stdout.contains(&0x07), "stdout: {:?}", out.stdout);
+    assert_eq!(
+        std::fs::read(dir.path().join("]0;pwnedlogo.png")).unwrap(),
+        PNG
+    );
 }

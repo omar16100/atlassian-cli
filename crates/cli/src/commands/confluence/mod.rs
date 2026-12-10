@@ -470,20 +470,27 @@ enum AttachmentCommands {
         confluence attachment download --page 12345 --dir ./attachments\n\n\
         An existing file is not overwritten without --force. File names taken from the\n\
         server are reduced to their last path component, so a title cannot write\n\
-        outside the target directory."
+        outside the target directory. With --page, a second attachment with the same\n\
+        name (case is ignored) gets its ID as a prefix. --output - refuses binary\n\
+        content when stdout is a terminal."
     )]
     Download {
         /// Attachment ID. Omit it and pass --page to download every attachment of a page
         #[arg(required_unless_present = "page")]
         attachment_id: Option<String>,
         /// Output file path, or `-` for stdout. Default: the attachment title in the current directory
-        #[arg(long, conflicts_with_all = ["page", "dir"])]
+        #[arg(long, short = 'o', conflicts_with_all = ["page", "dir"])]
         output: Option<std::path::PathBuf>,
         /// Download every attachment of this page
         #[arg(long, conflicts_with = "attachment_id")]
         page: Option<String>,
         /// Directory for --page downloads (created if missing). Default: the current directory
-        #[arg(long, requires = "page")]
+        //
+        // `requires = "page"` alone is not enough: clap does not enforce it
+        // when `attachment_id` is present, so `download <ID> --dir x` ignored
+        // --dir. The explicit conflict makes it a usage error, as in
+        // `jira attachment download`.
+        #[arg(long, requires = "page", conflicts_with = "attachment_id")]
         dir: Option<std::path::PathBuf>,
         /// Overwrite existing files
         #[arg(long)]

@@ -20,6 +20,8 @@ use clap::{Args, ValueEnum};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::Method;
 
+use crate::commands::common::looks_binary;
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 pub enum HttpMethod {
     Get,
@@ -210,14 +212,6 @@ pub(crate) enum Rendered {
     Text(String),
     Binary,
     Empty,
-}
-
-/// Valid UTF-8 is not the same as safe-to-print. A NUL or an escape byte in a
-/// response would let a payload drive the user's terminal.
-fn looks_binary(bytes: &[u8]) -> bool {
-    bytes
-        .iter()
-        .any(|b| *b == 0 || (*b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r')) || *b == 0x7f)
 }
 
 /// Decide how to present a body. JSON is pretty-printed; a top-level array stays

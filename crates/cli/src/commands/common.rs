@@ -74,6 +74,17 @@ pub fn render_success(
     }
 }
 
+/// Whether bytes are unsafe to print on a terminal.
+///
+/// Valid UTF-8 is not the same as safe-to-print. A NUL or an escape byte in a
+/// response would let a payload drive the user's terminal. `api` and the
+/// attachment downloads use this rule.
+pub(crate) fn looks_binary(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .any(|b| *b == 0 || (*b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r')) || *b == 0x7f)
+}
+
 /// Write bytes to `path`, refusing to clobber an existing file without `force`.
 ///
 /// The no-force path uses `create_new` rather than an `exists()` check followed
