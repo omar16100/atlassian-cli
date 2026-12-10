@@ -258,10 +258,21 @@ A legacy directory is migrated on first use: files are staged and promoted with
 one atomic rename, then the original is renamed to `.migrated`.
 
 **Shared (`commands/`):**
-- `api.rs` - Raw authenticated REST passthrough (`jira api`), product-agnostic;
-  built on `ApiClient::request_raw`, which returns status/headers/body with no
-  status-to-error mapping
-- `common.rs` - `render_success`/`MutationResult`, the typed confirmation for
+- `api.rs` - Raw authenticated REST passthrough (`jira api`, `confluence api`,
+  `bb api`), product-agnostic; built on `ApiClient::request_raw`, which returns
+  status/headers/body with no status-to-error mapping. A redirect to another
+  site is not followed. For one, the error names the target with no query,
+  fragment or user information, and a `HintedContext` hint names `-i` and,
+  for an attachment path, the typed download command
+- `attachment_download.rs` - The file name and output rules of
+  `jira attachment download` and `confluence attachment download`:
+  `safe_filename` (one path segment, Windows-safe, 255 bytes at most, filtered
+  id in the fallback), `UsedNames` (case-insensitive duplicate names in a bulk
+  run), `TargetSpec` for `--output`, `write_stdout` (binary refused for a
+  terminal, with `common::looks_binary`) and the `DownloadRow` result row
+- `common.rs` - `render_success`/`MutationResult`, `write_bytes` (no overwrite
+  without `--force`), `looks_binary` (the terminal rule of `api` and the
+  attachment downloads), the typed confirmation for
   destructive commands, and `ExportFormat`/`resolve_export_format`: the file
   format of `jira bulk export`, `jira audit export` and `confluence bulk export`
   (`--export-format`, else a global `--format` of json or csv, else JSON).
@@ -286,7 +297,8 @@ flows up to the global (`auth logout --profile`). No `bb` command redeclares
 **Jira (`commands/jira/`):**
 - `issues.rs` - CRUD, search, transitions, assignments
 - `attachments.rs` - Attachment list/get/download/upload/delete, plus the shared
-  `JiraAttachment` model used by `issues.rs` for `issue get`
+  `JiraAttachment` model used by `issues.rs` for `issue get`. File names for
+  download come from `commands/attachment_download.rs`
 - `projects.rs` - Project management, roles
 - `fields_workflows.rs` - Custom fields, workflow transitions
 - `field_selection.rs` - `--fields` on `issue get`/`issue search`: display name to
@@ -313,7 +325,11 @@ key. The separate `bulk/transition_tests.rs` module tests these rules.
 **Confluence (`commands/confluence/`):**
 - `pages.rs` - Page CRUD, publishing drafts
 - `spaces.rs` - Space management
-- `attachments.rs` - File attachments
+- `attachments.rs` - File attachments. `download` reads the attachment
+  metadata for its `downloadLink`, then fetches the bytes through
+  `ApiClient::get_bytes`; `download --page` lists the attachments with
+  `utils::fetch_v2_list_with_state` and fails when the listing stops before
+  its end. File names come from `commands/attachment_download.rs`
 - `search.rs` - CQL-based search
 - `analytics.rs` - Page view analytics
 - `bulk.rs` - Bulk page operations

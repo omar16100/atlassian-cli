@@ -45,6 +45,7 @@ changes made, newest last; `docs/todo.md` is the forward-looking roadmap.
 
 | Document | Date | What it covers |
 | --- | --- | --- |
+| [11122026_attachment_download_and_api_redirects.md](11122026_attachment_download_and_api_redirects.md) | 2026-12-11 | `confluence attachment download` gets `--output -`, a default file name, `--force`, `-o` and `--page <ID> --dir <DIR>` (from PR #205); the Jira and Confluence downloads share one set of file name rules (filtered ids, case-insensitive duplicates, binary refused for a terminal); `api` explains a redirect to another site and names the typed command, and still does not follow it |
 | [20112026_quiet_default_logging.md](20112026_quiet_default_logging.md) | 2026-11-20 | The default log level is `warn`, so a successful command writes nothing to stderr and `2>&1` no longer puts `INFO` lines into JSON; `RUST_LOG=info` and `--debug` show them; `auth login` and `auth logout` confirm on stdout |
 | [20112026_bb_repo_flag.md](20112026_bb_repo_flag.md) | 2026-11-20 | `--repo` was rejected by `bb pr`, `bb branch`, `bb commit` and the other Bitbucket repository commands: each one now accepts `[REPO]`, `--repo` and the Git remote with the rules of the pipeline commands, and commands that delete do not read the Git remote |
 | [20112026_bb_repo_flag.md](20112026_bb_repo_flag.md) | 2026-11-20 | `--repo` was rejected by `bb pr`, `bb branch`, `bb commit` and the other Bitbucket repository commands: each one now accepts `[REPO]`, `--repo` and the Git remote with the rules of the pipeline commands, and commands that delete, that are not reversible, or that give access do not read the Git remote |
@@ -92,6 +93,7 @@ once its work ships and the change is written up under "Features and changes".
 
 | Document | Date | What it covers |
 | --- | --- | --- |
+| [11122026_issue_204_attachment_download_plan.md](11122026_issue_204_attachment_download_plan.md) | 2026-12-11 | Issue #204: the review of PR #205, PR #206 and the three newer `serde_json` advisories behind the failing Security workflow, the shared download module, and the decision not to follow a redirect to another site in `api` |
 | [21112026_release_0_14_1_plan.md](21112026_release_0_14_1_plan.md) | 2026-11-21 | Release 0.14.1: the same code as 0.14.0 with the corrected release workflow, because 0.14.0 reached crates.io only; the runner check before the tag and the release procedure |
 | [21112026_release_0_14_0_plan.md](21112026_release_0_14_0_plan.md) | 2026-11-21 | Release 0.14.0 (crates.io only, no GitHub Release: the macOS release jobs could not run): the seventeen pull requests #184 to #200, why a minor version (new commands, behaviour changes for scripts, two API crate changes), the grouped changelog, the lockfile correction, and the release procedure |
 | [28102026_release_0_13_0_plan.md](28102026_release_0_13_0_plan.md) | 2026-10-28 | PR #179 combines bulk safety, identifier guards, Confluence pagination and security updates. The release procedure covers notes, CI, the tag, crates.io and Homebrew |

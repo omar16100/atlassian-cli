@@ -15,19 +15,44 @@ resolve. `git log` remains the complete record.
 
 - `confluence attachment download --page <PAGE_ID> [--dir <DIR>]` downloads
   every attachment of a page. It reads all pages of the attachment listing,
-  creates the directory, and gives a second attachment with the same title its
-  id before the extension. A failed file does not stop the others; the command
-  names each failure on stderr and exits 1. (#205, #204)
-- `confluence attachment download <ID> --output -` writes the attachment bytes
-  to stdout and nothing else. It used to create a file named `-`. Without
-  `--output`, the file is named after the attachment title in the current
-  directory. Titles are reduced to their last path component. (#205, #204)
+  creates the directory, and prints one row for each attachment in the output
+  format, as `jira attachment download --issue` does. A second attachment with
+  the same name (case is ignored) gets its ID as a prefix. A failed file does
+  not stop the others. The command exits 1 when a file fails, or when the
+  listing stops before its end. (#205, #204, #PR_NUMBER)
+- `confluence attachment download <ID> --output -` (or `-o -`) writes the
+  attachment bytes to stdout and nothing else. It used to create a file named
+  `-`. Without `--output`, the file is named after the attachment title in the
+  current directory, with the file name rules of `jira attachment download`.
+  (#205, #204, #PR_NUMBER)
 
 ### Changed
 
 - **Behaviour change:** `confluence attachment download` no longer overwrites
-  an existing file. Pass `--force` to overwrite, as with `jira api --output`.
-  (#205)
+  an existing file. Pass `--force` to overwrite, as with
+  `jira attachment download`. (#205)
+- `jira api`, `confluence api` and `bb api` explain a redirect to another site.
+  The error names the target without its query, because the target of an
+  attachment carries an access token there. The hint names the typed download
+  command for an attachment path, and `-i` for the full `Location` header. The
+  redirect is still not followed. (#204, #PR_NUMBER)
+- `jira attachment download --output -` and
+  `confluence attachment download --output -` refuse binary content when stdout
+  is a terminal, with the rule of `api`. Text still goes to the terminal, and a
+  pipe or a redirect gets every byte. (#PR_NUMBER)
+- A failed row of `jira attachment download --issue` shows the full error,
+  the cause included. (#PR_NUMBER)
+- `jira attachment download <ID>` and `confluence attachment download <ID>`
+  report the attachment ID and the file path, not the file name from the
+  server, so control characters in that name do not reach the terminal.
+  (#PR_NUMBER)
+
+### Fixed
+
+- `jira attachment download --issue` gave two attachments whose names differ
+  only in case (`Report.pdf` and `report.pdf`) the same path. On macOS and
+  Windows that is one file, so the second failed, or with `--force` replaced
+  the first. The second now gets its ID as a prefix. (#PR_NUMBER)
 
 ### Security
 
@@ -36,7 +61,7 @@ resolve. `git log` remains the complete record.
   it. (#206)
 - Update `serde_json` to 1.0.157 to correct RUSTSEC-2026-0649 (a `RawValue`
   read from a map skipped the JSON check), RUSTSEC-2026-0650 (a stack overflow
-  on deeply nested input) and RUSTSEC-2026-0659 (a non-UTF-8 error message for
+  when a `Value` is parsed from untrusted input) and RUSTSEC-2026-0659 (a non-UTF-8 error message for
   a `bool` map key). (#PR_NUMBER)
 
 ## [0.14.1] - 2026-11-21
