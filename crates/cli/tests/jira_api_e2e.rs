@@ -465,6 +465,63 @@ async fn a_cross_origin_redirect_is_returned_not_followed() {
     assert!(!String::from_utf8_lossy(&out.stdout).contains("pwned"));
 }
 
+/// The issue #204 case: an attachment download endpoint answers with a 302 to
+/// the media host. `api` does not follow it, but the error now names the target
+/// (without the token in its query) and the typed command to use.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redirect_to_another_site_is_explained() {
+    let media = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("bytes"))
+        .expect(0)
+        .mount(&media)
+        .await;
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path_matcher(
+            "/wiki/rest/api/content/123/child/attachment/att456/download",
+        ))
+        .respond_with(ResponseTemplate::new(302).insert_header(
+            "location",
+            format!("{}/file/abc/binary?token=SECRET-TOKEN", media.uri()).as_str(),
+        ))
+        .mount(&server)
+        .await;
+
+    let dir = TempDir::new().unwrap();
+    let config = write_config(dir.path(), &server.uri());
+    let path = "/wiki/rest/api/content/123/child/attachment/att456/download";
+
+    let out = run(&config, dir.path(), &["confluence", "api", path]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr: {stderr}");
+    assert!(out.stdout.is_empty());
+    assert!(
+        stderr.contains(&format!(
+            "Error: HTTP 302 GET {path}: the redirect to {}/file/abc/binary (query not shown) was not followed",
+            media.uri()
+        )),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("Hint: `api` follows a redirect only inside the profile's site"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("`confluence attachment download att456`"),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains("SECRET-TOKEN"), "stderr: {stderr}");
+
+    // `-i` is the request for the raw headers, so it shows the full Location.
+    let out = run(&config, dir.path(), &["confluence", "api", path, "-i"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr: {stderr}");
+    assert!(stderr.contains("HTTP 302"), "stderr: {stderr}");
+    assert!(stderr.contains("SECRET-TOKEN"), "stderr: {stderr}");
+}
+
 /// Regression: the origin check compared scheme and host but not port, so any
 /// other port on the same host could receive the profile's credentials.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -33,7 +33,7 @@ enum ConfluenceCommands {
     /// The escape hatch for anything the typed commands do not expose. Paths
     /// are relative to the profile's site, e.g. /wiki/api/v2/pages.
     #[command(
-        long_about = "Call any Confluence REST endpoint with the profile's credentials.\n\nThe escape hatch for fields the typed commands drop. Paths are relative to the profile's site root, so they carry their own /wiki prefix.\n\nExamples:\n  confluence api /wiki/api/v2/pages\n  confluence api /wiki/rest/api/user/current"
+        long_about = "Call any Confluence REST endpoint with the profile's credentials.\n\nThe escape hatch for fields the typed commands drop. Paths are relative to the profile's site root, so they carry their own /wiki prefix.\n\nExamples:\n  confluence api /wiki/api/v2/pages\n  confluence api /wiki/rest/api/user/current\n\nPaths must resolve to the profile's own site, and cross-origin redirects are\nreturned rather than followed: for attachment bytes use\n`confluence attachment download`. -i prints the status and the headers,\nLocation included."
     )]
     Api(crate::commands::api::ApiArgs),
 
