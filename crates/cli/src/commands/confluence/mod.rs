@@ -33,7 +33,7 @@ enum ConfluenceCommands {
     /// The escape hatch for anything the typed commands do not expose. Paths
     /// are relative to the profile's site, e.g. /wiki/api/v2/pages.
     #[command(
-        long_about = "Call any Confluence REST endpoint with the profile's credentials.\n\nThe escape hatch for fields the typed commands drop. Paths are relative to the profile's site root, so they carry their own /wiki prefix.\n\nExamples:\n  confluence api /wiki/api/v2/pages\n  confluence api /wiki/rest/api/user/current"
+        long_about = "Call any Confluence REST endpoint with the profile's credentials.\n\nThe escape hatch for fields the typed commands drop. Paths are relative to the profile's site root, so they carry their own /wiki prefix.\n\nExamples:\n  confluence api /wiki/api/v2/pages\n  confluence api /wiki/rest/api/user/current\n\nPaths must resolve to the profile's own site, and cross-origin redirects are\nreturned rather than followed: for attachment bytes use\n`confluence attachment download`. -i prints the status and the headers,\nLocation included."
     )]
     Api(crate::commands::api::ApiArgs),
 
@@ -461,13 +461,40 @@ enum AttachmentCommands {
         #[arg(long)]
         comment: Option<String>,
     },
-    /// Download an attachment
+    /// Download an attachment, or all attachments of a page
+    #[command(
+        long_about = "Download an attachment, or all attachments of a page.\n\nExamples:\n  \
+        confluence attachment download att10001                     # -> ./<attachment title>\n  \
+        confluence attachment download att10001 --output ./logo.png\n  \
+        confluence attachment download att10001 --output - | file -  # stream to stdout\n  \
+        confluence attachment download --page 12345 --dir ./attachments\n\n\
+        An existing file is not overwritten without --force. File names taken from the\n\
+        server are reduced to their last path component, so a title cannot write\n\
+        outside the target directory. With --page, a second attachment with the same\n\
+        name (case is ignored) gets its ID as a prefix. --output - refuses binary\n\
+        content when stdout is a terminal."
+    )]
     Download {
-        /// Attachment ID
-        attachment_id: String,
-        /// Output file path
+        /// Attachment ID. Omit it and pass --page to download every attachment of a page
+        #[arg(required_unless_present = "page")]
+        attachment_id: Option<String>,
+        /// Output file path, or `-` for stdout. Default: the attachment title in the current directory
+        #[arg(long, short = 'o', conflicts_with_all = ["page", "dir"])]
+        output: Option<std::path::PathBuf>,
+        /// Download every attachment of this page
+        #[arg(long, conflicts_with = "attachment_id")]
+        page: Option<String>,
+        /// Directory for --page downloads (created if missing). Default: the current directory
+        //
+        // `requires = "page"` alone is not enough: clap does not enforce it
+        // when `attachment_id` is present, so `download <ID> --dir x` ignored
+        // --dir. The explicit conflict makes it a usage error, as in
+        // `jira attachment download`.
+        #[arg(long, requires = "page", conflicts_with = "attachment_id")]
+        dir: Option<std::path::PathBuf>,
+        /// Overwrite existing files
         #[arg(long)]
-        output: std::path::PathBuf,
+        force: bool,
     },
     /// Delete an attachment
     Delete {
@@ -834,7 +861,21 @@ pub async fn execute(
             AttachmentCommands::Download {
                 attachment_id,
                 output,
-            } => attachments::download_attachment(&ctx, &attachment_id, &output).await,
+                page,
+                dir,
+                force,
+            } => match (attachment_id, page) {
+                (_, Some(page_id)) => {
+                    let dir = dir.unwrap_or_else(|| std::path::PathBuf::from("."));
+                    attachments::download_page_attachments(&ctx, &page_id, &dir, force).await
+                }
+                (Some(attachment_id), None) => {
+                    attachments::download_attachment(&ctx, &attachment_id, output.as_deref(), force)
+                        .await
+                }
+                // clap's required_unless_present rules this out.
+                (None, None) => Err(anyhow::anyhow!("Pass an attachment ID or --page <PAGE_ID>")),
+            },
             AttachmentCommands::Delete {
                 attachment_id,
                 force,

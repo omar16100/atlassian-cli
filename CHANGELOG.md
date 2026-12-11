@@ -11,6 +11,63 @@ resolve. `git log` remains the complete record.
 
 ## [Unreleased]
 
+### Added
+
+- `confluence attachment download --page <PAGE_ID> [--dir <DIR>]` downloads
+  every attachment of a page. It reads all pages of the attachment listing,
+  creates the directory, and prints one row for each attachment in the output
+  format, as `jira attachment download --issue` does. A second attachment with
+  the same name (case is ignored) gets its ID as a prefix. A failed file does
+  not stop the others. The command exits 1 when a file fails, or when the
+  listing stops before its end. (#205, #204, #208)
+- `confluence attachment download <ID> --output -` (or `-o -`) writes the
+  attachment bytes to stdout and nothing else. It used to create a file named
+  `-`. Without `--output`, the file is named after the attachment title in the
+  current directory, with the file name rules of `jira attachment download`.
+  (#205, #204, #208)
+
+### Changed
+
+- **Behaviour change:** `confluence attachment download` no longer overwrites
+  an existing file. Pass `--force` to overwrite, as with
+  `jira attachment download`. (#205)
+- `jira api`, `confluence api` and `bb api` explain a redirect to another site.
+  The error names the target without its query, because the target of an
+  attachment carries an access token there. The hint names the typed download
+  command for an attachment path, and `-i` for the full `Location` header. The
+  redirect is still not followed. (#204, #208)
+- `jira attachment download --output -` and
+  `confluence attachment download --output -` refuse binary content when stdout
+  is a terminal, with the rule of `api`. Text still goes to the terminal, and a
+  pipe or a redirect gets every byte. (#208)
+- A failed row of `jira attachment download --issue` shows the full error,
+  the cause included. (#208)
+- `jira attachment download <ID>` and `confluence attachment download <ID>`
+  report the attachment ID and the file path, not the file name from the
+  server, so control characters in that name do not reach the terminal. The
+  rows of `--issue` and `--page` remove control characters from the ID and the
+  error. (#208)
+- Both download commands remove zero-width and bidirectional format
+  characters from a file name from the server (`x\u202Egnp.exe` showed as
+  `xexe.png`), and do not name a file `-`. (#208)
+
+### Fixed
+
+- `jira attachment download --issue` gave two attachments whose names differ
+  only in case (`Report.pdf` and `report.pdf`) the same path. On macOS and
+  Windows that is one file, so the second failed, or with `--force` replaced
+  the first. The second now gets its ID as a prefix. (#208)
+
+### Security
+
+- Update `url` to 2.5.9 to correct RUSTSEC-2026-0592, a stack overflow in
+  `Url::origin()` on nested `blob:` URLs. `form_urlencoded` moves to 1.2.3 with
+  it. (#206)
+- Update `serde_json` to 1.0.157 to correct RUSTSEC-2026-0649 (a `RawValue`
+  read from a map skipped the JSON check), RUSTSEC-2026-0650 (a stack overflow
+  when a `Value` is parsed from untrusted input) and RUSTSEC-2026-0659 (a
+  non-UTF-8 error message for a `bool` map key). (#208)
+
 ## [0.14.1] - 2026-11-21
 
 Release 0.14.0 was published on crates.io only. Its release workflow could not

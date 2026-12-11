@@ -87,19 +87,11 @@ pub(crate) async fn fetch_v2_list<T: serde::de::DeserializeOwned>(
     limit: Option<usize>,
     noun: &str,
 ) -> atlassian_cli_api::error::Result<Vec<T>> {
-    use atlassian_cli_api::pagination::{fetch_paged, ConfluencePage, PageLimits};
-
     let limit = limit.unwrap_or(DEFAULT_LIST_LIMIT);
-    let page_size = v2_page_size(limit);
-    let query = filters.add("limit", &page_size.to_string()).finish();
-    let path = format!("{collection_path}?{query}");
-    tracing::debug!(%path, limit, page_size, "Listing a Confluence v2 collection");
+    let (items, truncated) =
+        fetch_v2_list_with_state(ctx, collection_path, filters, Some(limit)).await?;
 
-    let (items, page) =
-        fetch_paged::<ConfluencePage<T>>(&ctx.client, &path, PageLimits::from_cli_limit(limit))
-            .await?;
-
-    if page.truncated {
+    if truncated {
         if limit == 0 || items.len() < limit {
             eprintln!(
                 "warning: showing {} {noun}; pagination stopped before completion.",
@@ -114,6 +106,35 @@ pub(crate) async fn fetch_v2_list<T: serde::de::DeserializeOwned>(
     }
 
     Ok(items)
+}
+
+/// Fetch a v2 collection as [`fetch_v2_list`] does, and also return whether
+/// the result stopped before the end of the collection. It writes no warning.
+///
+/// For a caller that must not treat a partial list as the full one, such as
+/// `confluence attachment download --page`, which has to fail in that case.
+pub(crate) async fn fetch_v2_list_with_state<T: serde::de::DeserializeOwned>(
+    ctx: &ConfluenceContext<'_>,
+    collection_path: &str,
+    filters: UrlParamsBuilder,
+    limit: Option<usize>,
+) -> atlassian_cli_api::error::Result<(Vec<T>, bool)> {
+    use atlassian_cli_api::pagination::{fetch_paged, ConfluencePage, PageLimits};
+
+    let limit = limit.unwrap_or(DEFAULT_LIST_LIMIT);
+    let page_size = v2_page_size(limit);
+    let query = filters.add("limit", &page_size.to_string()).finish();
+    let path = format!("{collection_path}?{query}");
+    tracing::debug!(%path, limit, page_size, "Listing a Confluence v2 collection");
+
+    let (items, page) =
+        fetch_paged::<ConfluencePage<T>>(&ctx.client, &path, PageLimits::from_cli_limit(limit))
+            .await?;
+    if page.truncated {
+        tracing::debug!(%path, items = items.len(), "The v2 listing stopped before its end");
+    }
+
+    Ok((items, page.truncated))
 }
 
 #[cfg(test)]

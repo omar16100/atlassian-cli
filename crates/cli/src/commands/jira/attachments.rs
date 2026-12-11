@@ -7,9 +7,7 @@
 //! want since the redirect target carries its own token. Going through
 //! `ApiClient` also keeps the same-origin check, retries and rate limiting.
 
-use std::collections::HashSet;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -18,6 +16,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::utils::JiraContext;
+use crate::commands::attachment_download::{
+    resolve_download_path, resolve_single_target, safe_filename, write_stdout, DownloadRow,
+    TargetSpec, UsedNames,
+};
 use crate::commands::common::{render_success, write_bytes, MutationResult};
 
 // ---------------------------------------------------------------------------
@@ -99,170 +101,6 @@ pub(super) fn attachments_markdown(attachments: &[JiraAttachment]) -> String {
 // Pure helpers
 // ---------------------------------------------------------------------------
 
-/// Characters Windows forbids in a filename. Stripped even on Unix, because the
-/// downloaded file may later be synced or copied to a Windows machine.
-const ILLEGAL_CHARS: [char; 7] = ['<', '>', ':', '"', '|', '?', '*'];
-
-/// Reserved DOS device names. A file named `CON` is unopenable on Windows.
-const RESERVED_STEMS: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-];
-
-/// Most filesystems cap a single path component at 255 bytes.
-const MAX_FILENAME_BYTES: usize = 255;
-
-/// Split a filename into (stem, extension), where the extension keeps its dot.
-/// A leading dot is treated as part of the stem, so `.gitignore` has no extension.
-fn split_ext(name: &str) -> (&str, &str) {
-    match name.rfind('.') {
-        Some(i) if i > 0 => (&name[..i], &name[i..]),
-        _ => (name, ""),
-    }
-}
-
-fn fallback_name(fallback_id: &str) -> String {
-    let id: String = fallback_id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .collect();
-    if id.is_empty() {
-        "attachment".to_string()
-    } else {
-        format!("attachment-{id}")
-    }
-}
-
-fn guard_reserved(name: &str) -> String {
-    let (stem, ext) = split_ext(name);
-    if RESERVED_STEMS.iter().any(|r| stem.eq_ignore_ascii_case(r)) {
-        format!("{stem}_{ext}")
-    } else {
-        name.to_string()
-    }
-}
-
-/// Assemble `stem + suffix + ext` within the filesystem's per-component byte
-/// budget, trimming the stem (never the suffix) on a char boundary.
-fn fit_filename(stem: &str, suffix: &str, ext: &str) -> String {
-    let budget = MAX_FILENAME_BYTES.saturating_sub(suffix.len() + ext.len());
-    let mut end = budget.min(stem.len());
-    while end > 0 && !stem.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}{suffix}{ext}", &stem[..end])
-}
-
-fn truncate_filename(name: &str) -> String {
-    if name.len() <= MAX_FILENAME_BYTES {
-        return name.to_string();
-    }
-    let (stem, ext) = split_ext(name);
-    // An absurdly long "extension" is not worth preserving.
-    let ext = if ext.len() < MAX_FILENAME_BYTES / 2 {
-        ext
-    } else {
-        ""
-    };
-    let out = fit_filename(stem, "", ext);
-    if out.is_empty() || out == ext {
-        "attachment".to_string()
-    } else {
-        out
-    }
-}
-
-/// Reduce a server-supplied attachment filename to exactly ONE safe path segment.
-///
-/// This is the single choke point that makes `dir.join(safe_filename(..))`
-/// incapable of escaping `dir`: the result provably contains no `/` and no `\`,
-/// and is never empty, `.` or `..`. Everything the server sends is untrusted, and
-/// a compromised or malicious instance could answer with `../../.ssh/authorized_keys`.
-fn safe_filename(raw: &str, fallback_id: &str) -> String {
-    // Splitting on both separators collapses `../../etc/passwd`, `/etc/passwd`
-    // and `..\..\Windows\evil.dll` to their basename. Backslash counts even on
-    // Unix because the server, not the local OS, chose the string.
-    let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
-    let cleaned: String = base
-        .chars()
-        .filter(|c| !c.is_control() && !ILLEGAL_CHARS.contains(c))
-        .collect();
-    // Windows silently drops trailing dots and spaces, which would otherwise let
-    // `evil.exe. ` land on disk as `evil.exe`.
-    let trimmed = cleaned.trim().trim_end_matches(['.', ' ']).trim();
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
-        return fallback_name(fallback_id);
-    }
-    truncate_filename(&guard_reserved(trimmed))
-}
-
-/// Join a sanitized server filename onto a caller-supplied directory. The result
-/// is always a direct child of `dir`.
-fn resolve_download_path(dir: &Path, raw_filename: &str, fallback_id: &str) -> PathBuf {
-    dir.join(safe_filename(raw_filename, fallback_id))
-}
-
-/// What `--output` asked for, decided without touching the filesystem.
-#[derive(Debug, PartialEq)]
-enum TargetSpec {
-    /// `--output -`: stream bytes to stdout and print nothing else.
-    Stdout,
-    /// `--output <PATH>`: used verbatim, the user's own path is trusted.
-    Explicit(PathBuf),
-    /// No `--output`: the sanitized server filename, in the current directory.
-    ServerNamedInCwd,
-}
-
-fn resolve_single_target(output: Option<&Path>) -> TargetSpec {
-    match output {
-        None => TargetSpec::ServerNamedInCwd,
-        Some(p) if p == Path::new("-") => TargetSpec::Stdout,
-        Some(p) => TargetSpec::Explicit(p.to_path_buf()),
-    }
-}
-
-/// Longest id prefix worth spending on disambiguation.
-const MAX_ID_PREFIX: usize = 32;
-
-/// Jira allows two attachments on one issue to share a filename. Without this,
-/// the second silently clobbers the first during a bulk download.
-///
-/// Every candidate goes through `fit_filename`, so disambiguating never pushes
-/// the name past the per-component byte limit, and the id is filtered rather
-/// than trusted: it reaches this function straight from a server response.
-fn unique_download_name(taken: &HashSet<String>, filename: &str, id: &str) -> String {
-    if !taken.contains(filename) {
-        return filename.to_string();
-    }
-
-    let (stem, ext) = split_ext(filename);
-    let id_prefix: String = id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .take(MAX_ID_PREFIX)
-        .collect();
-
-    let base = if id_prefix.is_empty() {
-        filename.to_string()
-    } else {
-        let prefixed = fit_filename(&format!("{id_prefix}-{stem}"), "", ext);
-        if !taken.contains(&prefixed) {
-            return prefixed;
-        }
-        prefixed
-    };
-
-    let (base_stem, base_ext) = split_ext(&base);
-    let mut n = 2usize;
-    loop {
-        let candidate = fit_filename(base_stem, &format!("-{n}"), base_ext);
-        if !taken.contains(&candidate) {
-            return candidate;
-        }
-        n += 1;
-    }
-}
-
 /// Reject issue keys and attachment ids that could alter the request we build.
 ///
 /// The multipart upload path formats its URL by hand and so never passes through
@@ -320,15 +158,6 @@ fn attachment_row(a: &JiraAttachment) -> AttachmentRow<'_> {
     }
 }
 
-#[derive(Serialize)]
-struct DownloadRow {
-    id: String,
-    filename: String,
-    size: u64,
-    path: String,
-    status: String,
-}
-
 // ---------------------------------------------------------------------------
 // Plumbing
 // ---------------------------------------------------------------------------
@@ -373,13 +202,6 @@ async fn fetch_attachment_bytes(ctx: &JiraContext<'_>, attachment_id: &str) -> R
         .get_bytes(&format!("/rest/api/3/attachment/content/{attachment_id}"))
         .await
         .with_context(|| format!("Failed to download attachment {attachment_id}"))
-}
-
-fn write_stdout(bytes: &[u8]) -> Result<()> {
-    let mut out = std::io::stdout().lock();
-    out.write_all(bytes)
-        .context("Failed to write attachment to stdout")?;
-    out.flush().context("Failed to flush stdout")
 }
 
 // ---------------------------------------------------------------------------
@@ -443,7 +265,12 @@ pub async fn download_attachment(
             let bytes = fetch_attachment_bytes(ctx, attachment_id).await?;
             write_bytes(&path, &bytes, force)?;
             tracing::info!(%attachment_id, file = %path.display(), "Attachment downloaded");
-            let message = format!("Downloaded attachment '{raw}' to {}", path.display());
+            // The path, not the raw filename: the server chose the filename,
+            // and control characters in it would reach the terminal.
+            let message = format!(
+                "Downloaded attachment {attachment_id} to {}",
+                path.display()
+            );
             render_success(
                 ctx.renderer,
                 &format!("✅ {message}"),
@@ -471,7 +298,7 @@ pub async fn download_issue_attachments(
 
     let attachments = fetch_issue_attachments(ctx, issue_key).await?;
     let total = attachments.len();
-    let mut taken: HashSet<String> = HashSet::new();
+    let mut used = UsedNames::new();
     let mut rows: Vec<DownloadRow> = Vec::with_capacity(total);
     let mut failures = 0usize;
 
@@ -485,18 +312,11 @@ pub async fn download_issue_attachments(
         if let Err(err) = validate_ref("attachment id", id) {
             failures += 1;
             tracing::warn!(attachment_id = %id, error = %err, "Skipping attachment with unusable id");
-            rows.push(DownloadRow {
-                id: id.to_string(),
-                filename: safe_filename(raw, ""),
-                size: 0,
-                path: String::new(),
-                status: format!("failed: {err}"),
-            });
+            rows.push(DownloadRow::failed(id, safe_filename(raw, ""), "", &err));
             continue;
         }
 
-        let name = unique_download_name(&taken, &safe_filename(raw, id), id);
-        taken.insert(name.clone());
+        let name = used.claim(&safe_filename(raw, id), id);
         let path = dir.join(&name);
 
         let outcome = match fetch_attachment_bytes(ctx, id).await {
@@ -505,23 +325,19 @@ pub async fn download_issue_attachments(
         };
 
         match outcome {
-            Ok(size) => rows.push(DownloadRow {
-                id: id.to_string(),
-                filename: name,
-                size,
-                path: path.display().to_string(),
-                status: "ok".to_string(),
-            }),
+            Ok(size) => {
+                tracing::debug!(attachment_id = %id, file = %path.display(), size, "Attachment downloaded");
+                rows.push(DownloadRow::ok(id, name, size, &path));
+            }
             Err(err) => {
                 failures += 1;
                 tracing::warn!(attachment_id = %id, error = %err, "Attachment download failed");
-                rows.push(DownloadRow {
-                    id: id.to_string(),
-                    filename: name,
-                    size: 0,
-                    path: path.display().to_string(),
-                    status: format!("failed: {err}"),
-                });
+                rows.push(DownloadRow::failed(
+                    id,
+                    name,
+                    &path.display().to_string(),
+                    &err,
+                ));
             }
         }
     }
@@ -646,223 +462,6 @@ pub async fn delete_attachment(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
-
-    const FALLBACK: &str = "10001";
-
-    #[test]
-    fn safe_filename_passes_through_plain_name() {
-        assert_eq!(safe_filename("report.pdf", FALLBACK), "report.pdf");
-    }
-
-    // The whole point of the helper: a hostile filename cannot escape the target
-    // directory, because the result is a single path segment.
-    #[test]
-    fn safe_filename_strips_unix_traversal() {
-        assert_eq!(safe_filename("../../etc/passwd", FALLBACK), "passwd");
-    }
-
-    #[test]
-    fn safe_filename_strips_windows_traversal() {
-        assert_eq!(
-            safe_filename(r"..\..\Windows\System32\evil.dll", FALLBACK),
-            "evil.dll"
-        );
-    }
-
-    #[test]
-    fn safe_filename_absolute_path_becomes_basename() {
-        assert_eq!(safe_filename("/etc/shadow", FALLBACK), "shadow");
-    }
-
-    #[test]
-    fn safe_filename_dot_dot_uses_fallback() {
-        assert_eq!(safe_filename("..", FALLBACK), "attachment-10001");
-    }
-
-    #[test]
-    fn safe_filename_single_dot_uses_fallback() {
-        assert_eq!(safe_filename(".", FALLBACK), "attachment-10001");
-    }
-
-    #[test]
-    fn safe_filename_empty_uses_fallback() {
-        assert_eq!(safe_filename("", FALLBACK), "attachment-10001");
-    }
-
-    #[test]
-    fn safe_filename_whitespace_only_uses_fallback() {
-        assert_eq!(safe_filename("   ", FALLBACK), "attachment-10001");
-    }
-
-    // A trailing separator leaves an empty basename.
-    #[test]
-    fn safe_filename_trailing_separator_uses_fallback() {
-        assert_eq!(safe_filename("evil/", FALLBACK), "attachment-10001");
-    }
-
-    #[test]
-    fn safe_filename_empty_fallback_id_still_yields_a_name() {
-        assert_eq!(safe_filename("", ""), "attachment");
-    }
-
-    #[test]
-    fn safe_filename_strips_control_chars() {
-        assert_eq!(safe_filename("a\0b\nc.txt", FALLBACK), "abc.txt");
-    }
-
-    #[test]
-    fn safe_filename_strips_windows_illegal_chars() {
-        assert_eq!(safe_filename("a:b|c?.txt", FALLBACK), "abc.txt");
-    }
-
-    // Windows silently drops trailing dots and spaces, so strip them ourselves.
-    #[test]
-    fn safe_filename_strips_trailing_dot_and_space() {
-        assert_eq!(safe_filename("evil.exe. ", FALLBACK), "evil.exe");
-    }
-
-    #[test]
-    fn safe_filename_windows_reserved_device_is_suffixed() {
-        assert_eq!(safe_filename("CON", FALLBACK), "CON_");
-        assert_eq!(safe_filename("nul.txt", FALLBACK), "nul_.txt");
-    }
-
-    #[test]
-    fn safe_filename_preserves_unicode() {
-        assert_eq!(
-            safe_filename("naïve spec – v2.pdf", FALLBACK),
-            "naïve spec – v2.pdf"
-        );
-    }
-
-    #[test]
-    fn safe_filename_truncates_overlong_name_on_char_boundary() {
-        let long = format!("{}.pdf", "é".repeat(400));
-        let out = safe_filename(&long, FALLBACK);
-        assert!(out.len() <= MAX_FILENAME_BYTES, "len was {}", out.len());
-        assert!(out.ends_with(".pdf"));
-        // Truncating mid-codepoint would have panicked or produced invalid UTF-8.
-        assert!(out.chars().all(|c| c == 'é' || ".pdf".contains(c)));
-    }
-
-    #[test]
-    fn resolve_download_path_never_escapes_dir() {
-        let dir = Path::new("/tmp/out");
-        let hostile = [
-            "../../etc/passwd",
-            r"..\..\Windows\evil.dll",
-            "/etc/shadow",
-            "..",
-            ".",
-            "",
-            "   ",
-            "evil/",
-            "a\0b.txt",
-        ];
-        for raw in hostile {
-            let p = resolve_download_path(dir, raw, FALLBACK);
-            assert!(p.starts_with(dir), "{raw} escaped to {}", p.display());
-            assert_eq!(
-                p.components().count(),
-                dir.components().count() + 1,
-                "{raw} produced extra components: {}",
-                p.display()
-            );
-        }
-    }
-
-    proptest! {
-        // Whatever the server sends, the result is one usable path segment.
-        #[test]
-        fn prop_safe_filename_is_a_single_segment(raw in ".*") {
-            let out = safe_filename(&raw, FALLBACK);
-            prop_assert!(!out.is_empty());
-            prop_assert!(!out.contains('/'));
-            prop_assert!(!out.contains('\\'));
-            prop_assert!(out != "." && out != "..");
-            prop_assert!(out.len() <= MAX_FILENAME_BYTES);
-        }
-    }
-
-    #[test]
-    fn single_target_dash_is_stdout() {
-        assert_eq!(
-            resolve_single_target(Some(Path::new("-"))),
-            TargetSpec::Stdout
-        );
-    }
-
-    // The user's own path is trusted, exactly like `curl -o`.
-    #[test]
-    fn single_target_explicit_path_used_verbatim() {
-        assert_eq!(
-            resolve_single_target(Some(Path::new("../out.bin"))),
-            TargetSpec::Explicit(PathBuf::from("../out.bin"))
-        );
-    }
-
-    #[test]
-    fn single_target_none_is_server_named() {
-        assert_eq!(resolve_single_target(None), TargetSpec::ServerNamedInCwd);
-    }
-
-    #[test]
-    fn unique_name_passes_through_when_free() {
-        let taken = HashSet::new();
-        assert_eq!(unique_download_name(&taken, "dup.png", "10002"), "dup.png");
-    }
-
-    #[test]
-    fn unique_name_prefixes_id_on_collision() {
-        let taken: HashSet<String> = ["dup.png".to_string()].into_iter().collect();
-        assert_eq!(
-            unique_download_name(&taken, "dup.png", "10002"),
-            "10002-dup.png"
-        );
-    }
-
-    #[test]
-    fn unique_name_appends_counter_when_id_prefix_also_taken() {
-        let taken: HashSet<String> = ["dup.png".to_string(), "10002-dup.png".to_string()]
-            .into_iter()
-            .collect();
-        assert_eq!(
-            unique_download_name(&taken, "dup.png", "10002"),
-            "10002-dup-2.png"
-        );
-    }
-
-    // A hostile id must not be able to smuggle a path separator into the
-    // disambiguated filename. Bulk download validates ids before this point;
-    // this is the second line of defence.
-    #[test]
-    fn unique_name_strips_path_chars_from_a_hostile_id() {
-        let taken: HashSet<String> = ["dup.txt".to_string()].into_iter().collect();
-        let name = unique_download_name(&taken, "dup.txt", "../../owned");
-        assert!(!name.contains('/'), "got {name}");
-        assert!(!name.contains('\\'), "got {name}");
-        assert_eq!(name, "owned-dup.txt");
-    }
-
-    #[test]
-    fn unique_name_falls_back_to_counter_when_id_is_unusable() {
-        let taken: HashSet<String> = ["dup.txt".to_string()].into_iter().collect();
-        assert_eq!(unique_download_name(&taken, "dup.txt", "///"), "dup-2.txt");
-    }
-
-    // Disambiguating must not push the name past the per-component byte limit,
-    // which would make the write fail with ENAMETOOLONG.
-    #[test]
-    fn unique_name_stays_within_the_byte_limit() {
-        let long = safe_filename(&format!("{}.png", "a".repeat(400)), FALLBACK);
-        assert_eq!(long.len(), MAX_FILENAME_BYTES);
-        let taken: HashSet<String> = [long.clone()].into_iter().collect();
-        let name = unique_download_name(&taken, &long, "10002");
-        assert!(name.len() <= MAX_FILENAME_BYTES, "len was {}", name.len());
-        assert!(name.starts_with("10002-"));
-        assert!(name.ends_with(".png"));
-    }
 
     #[test]
     fn validate_ref_accepts_keys_and_ids() {

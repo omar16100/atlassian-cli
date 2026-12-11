@@ -324,3 +324,71 @@ fn a_body_read_failure_is_retryable_and_has_a_hint() {
     // A body that arrived and cannot be parsed is not retried.
     assert!(!ApiError::InvalidResponse("bad".to_string()).is_retryable());
 }
+
+/// The text of an error and all of its sources.
+fn full_text(err: &ApiError) -> String {
+    let mut text = err.to_string();
+    let mut source = std::error::Error::source(err);
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
+/// A port with nothing on it, so a connection to it is refused.
+fn closed_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+/// The download endpoint redirects to a file service, and the file service
+/// does not answer. The redirect target is a signed URL with a token, and the
+/// error text reaches stderr and the rows of a bulk download, so it must not
+/// have that URL. reqwest 0.13 names the first URL of the request in a send
+/// error, not the redirect target. This test finds a change of that.
+#[tokio::test]
+async fn a_failed_redirect_target_is_not_shown() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let port = closed_port();
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/download"))
+        .respond_with(ResponseTemplate::new(302).insert_header(
+            "location",
+            format!("http://127.0.0.1:{port}/file?token=SECRET-TOKEN").as_str(),
+        ))
+        .mount(&server)
+        .await;
+    let client = ApiClient::new(server.uri())
+        .unwrap()
+        .with_retry_config(fast_retries());
+
+    let err = client.get_bytes("/download").await.unwrap_err();
+
+    let text = full_text(&err);
+    assert!(matches!(err, ApiError::RequestFailed(_)), "{text}");
+    assert!(!text.contains("SECRET-TOKEN"), "{text}");
+    assert!(!text.contains(&format!(":{port}/file")), "{text}");
+}
+
+/// On the profile's own site the URL stays, because it helps to find the
+/// cause, and it is the address that the user configured.
+#[tokio::test]
+async fn a_failed_request_to_the_own_site_keeps_its_url() {
+    let port = closed_port();
+    let client = ApiClient::new(format!("http://127.0.0.1:{port}"))
+        .unwrap()
+        .with_retry_config(fast_retries());
+
+    let err = client.get_bytes("/download").await.unwrap_err();
+
+    let text = full_text(&err);
+    assert!(
+        text.contains(&format!("127.0.0.1:{port}/download")),
+        "{text}"
+    );
+}

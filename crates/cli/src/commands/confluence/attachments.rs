@@ -1,12 +1,17 @@
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use atlassian_cli_api::path::encode_path_segment;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use super::utils::ConfluenceContext;
-use crate::commands::common::{render_success, MutationResult};
+use super::utils::{fetch_v2_list_with_state, ConfluenceContext};
+use crate::commands::attachment_download::{
+    resolve_download_path, resolve_single_target, safe_filename, write_stdout, DownloadRow,
+    TargetSpec, UsedNames,
+};
+use crate::commands::common::{render_success, write_bytes, MutationResult};
+use crate::query::UrlParamsBuilder;
 
 // List attachments
 pub async fn list_attachments(ctx: &ConfluenceContext<'_>, page_id: &str) -> Result<()> {
@@ -158,44 +163,187 @@ fn attachment_download_path(download_link: &str) -> String {
     format!("/wiki/{}", download_link.trim_start_matches('/'))
 }
 
-// Download attachment
+/// The fields of a v2 attachment a download needs. The single-attachment
+/// endpoint and the page listing both return them.
+///
+/// Every field is optional, so one attachment with a missing or null field
+/// fails only its own row of a `--page` download, not the whole listing.
+#[derive(Deserialize)]
+struct AttachmentDetail {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(rename = "downloadLink", default)]
+    download_link: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+}
+
+impl AttachmentDetail {
+    fn id(&self) -> &str {
+        self.id.as_deref().unwrap_or("")
+    }
+
+    fn title(&self) -> &str {
+        self.title.as_deref().unwrap_or("")
+    }
+}
+
+/// Fetch the bytes of one attachment.
+///
+/// Goes through ApiClient rather than a raw request: it applies auth, retries,
+/// rate limiting and the same-origin (SSRF) check, matching bamboo's
+/// download_artifact. The query string on downloadLink is preserved. The
+/// download endpoint answers with a redirect to Atlassian's media host;
+/// reqwest follows it and removes `Authorization` on the cross-host hop.
+async fn fetch_attachment_bytes(
+    ctx: &ConfluenceContext<'_>,
+    attachment: &AttachmentDetail,
+) -> Result<Vec<u8>> {
+    let link = attachment
+        .download_link
+        .as_deref()
+        .filter(|link| !link.is_empty())
+        .with_context(|| format!("Attachment {} has no downloadLink", attachment.id()))?;
+    ctx.client
+        .get_bytes(&attachment_download_path(link))
+        .await
+        .with_context(|| format!("Failed to download attachment {}", attachment.id()))
+}
+
+/// Download one attachment.
+///
+/// `output` is a file path, `-` for stdout, or `None` for the attachment title
+/// in the current directory. With `-` the bytes are the only thing written to
+/// stdout, so `> file` and `| file -` get a clean stream. The rules match
+/// `jira attachment download` (see `commands::attachment_download`).
 pub async fn download_attachment(
     ctx: &ConfluenceContext<'_>,
     attachment_id: &str,
-    output: &PathBuf,
+    output: Option<&Path>,
+    force: bool,
 ) -> Result<()> {
-    // Get attachment details first to get download URL
-    #[derive(Deserialize)]
-    struct AttachmentDetail {
-        #[serde(rename = "downloadLink")]
-        download_link: String,
-        title: String,
-    }
-
+    // Confluence has no fixed content URL for an attachment: the metadata gives
+    // the downloadLink, so every target needs this request first.
     let attachment: AttachmentDetail = ctx
         .client
-        .get(&format!("/wiki/api/v2/attachments/{}", attachment_id))
+        .get(&format!(
+            "/wiki/api/v2/attachments/{}",
+            encode_path_segment(attachment_id)?
+        ))
         .await
         .with_context(|| format!("Failed to get attachment {}", attachment_id))?;
 
-    // Fetch through ApiClient rather than a raw request: it applies auth, retries,
-    // rate limiting and the same-origin (SSRF) check, matching bamboo's
-    // download_artifact. The query string on downloadLink is preserved.
-    let content = ctx
-        .client
-        .get_bytes(&attachment_download_path(&attachment.download_link))
-        .await
-        .with_context(|| format!("Failed to download attachment {}", attachment_id))?;
+    let path = match resolve_single_target(output) {
+        TargetSpec::Stdout => {
+            let bytes = fetch_attachment_bytes(ctx, &attachment).await?;
+            write_stdout(&bytes)?;
+            tracing::info!(%attachment_id, bytes = bytes.len(), "Attachment written to stdout");
+            return Ok(());
+        }
+        TargetSpec::Explicit(path) => path,
+        TargetSpec::ServerNamedInCwd => {
+            resolve_download_path(Path::new("."), attachment.title(), attachment_id)
+        }
+    };
 
-    fs::write(output, content)
-        .with_context(|| format!("Failed to write file: {}", output.display()))?;
-
-    tracing::info!(attachment_id = %attachment_id, file = %output.display(), "Attachment downloaded successfully");
-    println!(
-        "✅ Downloaded attachment '{}' to {}",
-        attachment.title,
-        output.display()
+    let bytes = fetch_attachment_bytes(ctx, &attachment).await?;
+    write_bytes(&path, &bytes, force)?;
+    tracing::info!(%attachment_id, file = %path.display(), bytes = bytes.len(), "Attachment downloaded");
+    // The path, not the raw title: the server chose the title, and control
+    // characters in it would reach the terminal. `safe_filename` removed them
+    // from the path.
+    let message = format!(
+        "Downloaded attachment {attachment_id} to {}",
+        path.display()
     );
+    render_success(
+        ctx.renderer,
+        &format!("✅ {message}"),
+        &MutationResult::with_id(message.clone(), attachment_id),
+    )
+}
+
+/// Download every attachment of a page into `dir`.
+///
+/// All pages of the attachment listing are read. Sequential on purpose:
+/// concurrent fetches would sidestep the shared rate limiter. A failed file
+/// does not stop the others. The result is one row per attachment, and any
+/// failure, or a listing that stopped before its end, exits non-zero.
+pub async fn download_page_attachments(
+    ctx: &ConfluenceContext<'_>,
+    page_id: &str,
+    dir: &Path,
+    force: bool,
+) -> Result<()> {
+    let (attachments, truncated): (Vec<AttachmentDetail>, bool) = fetch_v2_list_with_state(
+        ctx,
+        &format!(
+            "/wiki/api/v2/pages/{}/attachments",
+            encode_path_segment(page_id)?
+        ),
+        UrlParamsBuilder::new(),
+        Some(0),
+    )
+    .await
+    .with_context(|| format!("Failed to list attachments for page {}", page_id))?;
+    let total = attachments.len();
+    tracing::info!(%page_id, total, truncated, "Listed the attachments of the page");
+
+    // No directory for a page with no attachments.
+    if total > 0 {
+        fs::create_dir_all(dir)
+            .with_context(|| format!("Failed to create directory: {}", dir.display()))?;
+    }
+
+    let mut used = UsedNames::new();
+    let mut rows: Vec<DownloadRow> = Vec::with_capacity(total);
+    let mut failures = 0usize;
+
+    for attachment in &attachments {
+        // `claim` filters the id before it goes into a file name, so a hostile
+        // id cannot leave `dir`. The id is not part of any request path here:
+        // the bytes come from downloadLink.
+        let id = attachment.id();
+        let name = used.claim(&safe_filename(attachment.title(), id), id);
+        let path = dir.join(&name);
+
+        let outcome = match fetch_attachment_bytes(ctx, attachment).await {
+            Ok(bytes) => write_bytes(&path, &bytes, force).map(|()| bytes.len() as u64),
+            Err(err) => Err(err),
+        };
+
+        match outcome {
+            Ok(size) => {
+                tracing::debug!(attachment_id = %id, file = %path.display(), size, "Attachment downloaded");
+                rows.push(DownloadRow::ok(id, name, size, &path));
+            }
+            Err(err) => {
+                failures += 1;
+                tracing::warn!(attachment_id = %id, error = %err, "Attachment download failed");
+                rows.push(DownloadRow::failed(
+                    id,
+                    name,
+                    &path.display().to_string(),
+                    &err,
+                ));
+            }
+        }
+    }
+
+    ctx.renderer.render_list(&rows)?;
+    tracing::info!(%page_id, downloaded = total - failures, failed = failures, "Page attachments downloaded");
+
+    if truncated {
+        bail!(
+            "The attachment list of page {page_id} stopped before its end. \
+             {} of the {total} listed attachment(s) were downloaded, \
+             and the attachments after them were not.",
+            total - failures
+        );
+    }
+    if failures > 0 {
+        bail!("{failures} of {total} attachment(s) failed to download");
+    }
     Ok(())
 }
 
@@ -278,6 +426,17 @@ mod tests {
             attachment_download_path("download/attachments/1/f.png"),
             "/wiki/download/attachments/1/f.png"
         );
+    }
+
+    // One attachment with a null or missing field must not fail the listing
+    // of a whole page.
+    #[test]
+    fn attachment_detail_tolerates_null_and_missing_fields() {
+        let detail: AttachmentDetail =
+            serde_json::from_str(r#"{"id": null, "title": null}"#).unwrap();
+        assert_eq!(detail.id(), "");
+        assert_eq!(detail.title(), "");
+        assert!(detail.download_link.is_none());
     }
 
     // No double slash even if the API ever returned one.

@@ -18,7 +18,9 @@ use atlassian_cli_api::{ApiClient, RawRequest, RawResponse};
 use atlassian_cli_output::{OutputFormat, OutputRenderer};
 use clap::{Args, ValueEnum};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use reqwest::Method;
+use reqwest::{Method, Url};
+
+use crate::commands::common::{looks_binary, HintedContext};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 pub enum HttpMethod {
@@ -212,14 +214,6 @@ pub(crate) enum Rendered {
     Empty,
 }
 
-/// Valid UTF-8 is not the same as safe-to-print. A NUL or an escape byte in a
-/// response would let a payload drive the user's terminal.
-fn looks_binary(bytes: &[u8]) -> bool {
-    bytes
-        .iter()
-        .any(|b| *b == 0 || (*b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r')) || *b == 0x7f)
-}
-
 /// Decide how to present a body. JSON is pretty-printed; a top-level array stays
 /// JSON rather than becoming a table, which would drop nested fields.
 pub(crate) fn format_body(bytes: &[u8], format: OutputFormat) -> Result<Rendered> {
@@ -339,15 +333,144 @@ pub async fn run(client: &ApiClient, renderer: &OutputRenderer, args: ApiArgs) -
         .await
         .with_context(|| format!("Request failed: {} {}", request.method, request.path))?;
 
-    let status = response.status;
+    tracing::debug!(
+        status = response.status,
+        bytes = response.body.len(),
+        "api response"
+    );
     // The body is emitted first even on failure: it is the API's own answer, and
     // surfacing it is the whole point of a passthrough.
     emit(renderer, &args, &response)?;
 
     if !response.is_success() {
-        bail!("HTTP {status} {} {}", request.method, request.path);
+        let base = client.resolve_url(&request.path).ok();
+        return Err(failure_error(
+            &request.method,
+            &request.path,
+            &response,
+            base.as_ref(),
+        ));
     }
     Ok(())
+}
+
+/// The redirect statuses that reqwest follows. `request_raw` stops one of them
+/// only when its `Location` leaves the profile's site.
+const FOLLOWED_REDIRECTS: [u16; 5] = [301, 302, 303, 307, 308];
+
+/// The error for a response that is not 2xx.
+///
+/// A followed redirect status with a `Location` header is a redirect to
+/// another site that `request_raw` did not follow (see `ApiClient::new`). The
+/// plain `HTTP 302` did not tell the user why, or what to do, so this error
+/// names the target and the hint names `-i` and the typed command.
+fn failure_error(
+    method: &Method,
+    path: &str,
+    response: &RawResponse,
+    base: Option<&Url>,
+) -> anyhow::Error {
+    let summary = format!("HTTP {} {method} {path}", response.status);
+    let location = response
+        .header("location")
+        .filter(|_| FOLLOWED_REDIRECTS.contains(&response.status));
+    let Some(location) = location else {
+        return anyhow::anyhow!(summary);
+    };
+
+    let target = match base {
+        Some(base) => base.join(location).ok(),
+        None => Url::parse(location).ok(),
+    };
+    let shown = target
+        .as_ref()
+        .map(shown_location)
+        .unwrap_or_else(|| "a Location that is not a valid URL".to_string());
+    tracing::debug!(status = response.status, %path, target = %shown, "Redirect to another site not followed");
+
+    anyhow::anyhow!("the redirect to {shown} was not followed").context(HintedContext {
+        message: summary,
+        hint: redirect_hint(path),
+    })
+}
+
+/// The redirect target, safe to show in an error.
+///
+/// The query, the fragment and the user information are removed. The redirect
+/// target of an attachment is a signed URL that carries its own short-lived
+/// token, and users paste error output into bug reports. `-i` still shows the
+/// full header.
+fn shown_location(url: &Url) -> String {
+    let mut shown = url.clone();
+    let had_query = shown.query().is_some();
+    shown.set_query(None);
+    shown.set_fragment(None);
+    // These fail only for a URL that cannot have user information, such as a
+    // `data:` URL, and that URL has none to remove.
+    let _ = shown.set_username("");
+    let _ = shown.set_password(None);
+    if had_query {
+        format!("{shown} (query not shown)")
+    } else {
+        shown.to_string()
+    }
+}
+
+/// The hint for a redirect to another site.
+fn redirect_hint(path: &str) -> String {
+    let mut hint = String::from(
+        "`api` follows a redirect only inside the profile's site, so it does not send \
+         the credentials, headers or body to another host.",
+    );
+    if let Some(command) = attachment_command(path) {
+        hint.push_str(&format!(" To download the attachment, use `{command}`."));
+    }
+    hint.push_str(
+        " To see the full Location header, add -i. The header can contain a \
+         short-lived access token.",
+    );
+    hint
+}
+
+/// The typed command that downloads the attachment of an `api` path.
+///
+/// The attachment content endpoints are the usual reason for a redirect: they
+/// answer with a 302 or 303 to Atlassian's media host. The id is shown only
+/// when it is a plain id, because the path is free text.
+fn attachment_command(path: &str) -> Option<String> {
+    let path_only = path.split(['?', '#']).next().unwrap_or(path);
+    let segments: Vec<&str> = path_only.trim_matches('/').split('/').collect();
+    let plain_id = |id: &str| {
+        if !id.is_empty()
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            id.to_string()
+        } else {
+            "<ATTACHMENT_ID>".to_string()
+        }
+    };
+    let mentions_attachment = |rest: &[&str]| {
+        rest.iter()
+            .any(|segment| segment.to_ascii_lowercase().contains("attachment"))
+    };
+
+    match segments.as_slice() {
+        ["rest", "api", _, "attachment", "content", id] => {
+            Some(format!("jira attachment download {}", plain_id(id)))
+        }
+        ["wiki", "rest", "api", "content", _, "child", "attachment", id, "download"] => {
+            Some(format!("confluence attachment download {}", plain_id(id)))
+        }
+        ["wiki", rest @ ..] if mentions_attachment(rest) => {
+            Some("confluence attachment download <ATTACHMENT_ID>".to_string())
+        }
+        ["rest", "api", rest @ ..] if mentions_attachment(rest) => {
+            Some("jira attachment download <ATTACHMENT_ID>".to_string())
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -583,6 +706,126 @@ mod tests {
             format_body(b"has\0nul", OutputFormat::Json).unwrap(),
             Rendered::Binary
         );
+    }
+
+    fn raw(status: u16, headers: &[(&str, &str)]) -> RawResponse {
+        RawResponse {
+            status,
+            headers: headers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            body: Vec::new(),
+        }
+    }
+
+    fn base() -> Url {
+        Url::parse("https://example.atlassian.net/rest/api/3/attachment/content/10001").unwrap()
+    }
+
+    // The issue #204 case: a 303 to the media host with a token in the query.
+    #[test]
+    fn a_stopped_redirect_names_the_target_without_its_query() {
+        let response = raw(
+            303,
+            &[(
+                "Location",
+                "https://media.example.com/file/abc/binary?token=SECRET&client=x#frag",
+            )],
+        );
+        let path = "/rest/api/3/attachment/content/10001";
+        let err = failure_error(&Method::GET, path, &response, Some(&base()));
+        let text = format!("{err:#}");
+        assert_eq!(
+            text,
+            "HTTP 303 GET /rest/api/3/attachment/content/10001: the redirect to \
+             https://media.example.com/file/abc/binary (query not shown) was not followed"
+        );
+        assert!(!text.contains("SECRET"));
+        let hint = &err.downcast_ref::<HintedContext>().unwrap().hint;
+        assert!(hint.contains("`jira attachment download 10001`"), "{hint}");
+        assert!(hint.contains("-i"), "{hint}");
+        assert!(!hint.contains("SECRET"));
+    }
+
+    #[test]
+    fn user_information_in_the_location_is_not_shown() {
+        let url = Url::parse("https://user:pass@media.example.com/f").unwrap();
+        assert_eq!(shown_location(&url), "https://media.example.com/f");
+    }
+
+    #[test]
+    fn a_relative_location_is_resolved_against_the_request() {
+        let response = raw(302, &[("location", "/elsewhere")]);
+        let err = failure_error(&Method::GET, "/x", &response, Some(&base()));
+        assert!(
+            format!("{err:#}").contains("https://example.atlassian.net/elsewhere"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn an_invalid_location_is_not_echoed() {
+        let response = raw(302, &[("location", "http://[bad")]);
+        let err = failure_error(&Method::GET, "/x", &response, None);
+        assert!(format!("{err:#}").contains("not a valid URL"), "{err:#}");
+    }
+
+    // A 4xx or 5xx, or a 3xx that reqwest never follows (304), keeps the old
+    // error, with no hint.
+    #[test]
+    fn other_failures_keep_the_plain_error() {
+        for status in [304, 404, 500] {
+            let response = raw(status, &[("location", "https://media.example.com/f")]);
+            let err = failure_error(&Method::GET, "/x", &response, Some(&base()));
+            assert_eq!(format!("{err:#}"), format!("HTTP {status} GET /x"));
+            assert!(err.downcast_ref::<HintedContext>().is_none());
+        }
+        let err = failure_error(&Method::GET, "/x", &raw(302, &[]), Some(&base()));
+        assert_eq!(format!("{err:#}"), "HTTP 302 GET /x");
+    }
+
+    #[test]
+    fn attachment_paths_name_the_typed_command() {
+        let cases = [
+            (
+                "/rest/api/3/attachment/content/10001",
+                Some("jira attachment download 10001"),
+            ),
+            (
+                "/rest/api/2/attachment/content/10001?redirect=true",
+                Some("jira attachment download 10001"),
+            ),
+            (
+                "/wiki/rest/api/content/123/child/attachment/att456/download",
+                Some("confluence attachment download att456"),
+            ),
+            (
+                "/wiki/download/attachments/123/logo.png?version=1",
+                Some("confluence attachment download <ATTACHMENT_ID>"),
+            ),
+            (
+                "/rest/api/3/attachment/thumbnail/10001",
+                Some("jira attachment download <ATTACHMENT_ID>"),
+            ),
+            // A value that is not a plain id is not echoed.
+            (
+                "/rest/api/3/attachment/content/%1b%5d0",
+                Some("jira attachment download <ATTACHMENT_ID>"),
+            ),
+            ("/rest/api/3/myself", None),
+            ("/2.0/repositories/w/r/downloads/file.zip", None),
+        ];
+        for (path, expected) in cases {
+            assert_eq!(attachment_command(path).as_deref(), expected, "{path}");
+        }
+    }
+
+    #[test]
+    fn the_hint_without_an_attachment_names_only_include() {
+        let hint = redirect_hint("/2.0/repositories/w/r/downloads/file.zip");
+        assert!(!hint.contains("attachment download"), "{hint}");
+        assert!(hint.contains("add -i"), "{hint}");
     }
 
     #[test]

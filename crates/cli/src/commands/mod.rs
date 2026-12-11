@@ -1,4 +1,5 @@
 pub mod api;
+pub mod attachment_download;
 pub mod auth;
 pub mod bamboo;
 pub mod bitbucket;

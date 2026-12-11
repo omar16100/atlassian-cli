@@ -229,7 +229,10 @@ crates/
    atlassian-cli confluence attachment list 12345
    atlassian-cli confluence attachment get 11111
    atlassian-cli confluence attachment upload 12345 --file ./diagram.png
+   atlassian-cli confluence attachment download 11111                     # -> ./<attachment title>
    atlassian-cli confluence attachment download 11111 --output ./download.png
+   atlassian-cli confluence attachment download 11111 --output - | file - # stream to stdout
+   atlassian-cli confluence attachment download --page 12345 --dir ./attachments
    atlassian-cli confluence attachment delete 11111 --force
 
    # Confluence - Bulk Operations

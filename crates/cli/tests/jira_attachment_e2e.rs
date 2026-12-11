@@ -247,6 +247,64 @@ async fn bulk_download_sanitizes_filenames_and_deduplicates() {
     assert_eq!(std::fs::read_dir(&att).unwrap().count(), 3);
 }
 
+/// `Report.pdf` and `report.pdf` are one file on the default file systems of
+/// macOS and Windows. Before, the second had the same path, and with --force it
+/// overwrote the first. Now it gets its id as a prefix on every platform.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bulk_download_keeps_names_that_differ_only_in_case_apart() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path_matcher("/rest/api/3/issue/TEST-2"))
+        .and(query_param("fields", "attachment"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "key": "TEST-2",
+            "fields": {"attachment": [
+                {"id": "20001", "filename": "Report.pdf", "size": 5},
+                {"id": "20002", "filename": "report.pdf", "size": 6}
+            ]}
+        })))
+        .mount(&server)
+        .await;
+    for (id, body) in [("20001", &b"UPPER"[..]), ("20002", &b"lower!"[..])] {
+        Mock::given(method("GET"))
+            .and(path_matcher(format!("/rest/api/3/attachment/content/{id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(body.to_vec()))
+            .mount(&server)
+            .await;
+    }
+
+    let dir = TempDir::new().unwrap();
+    let config = write_config(dir.path(), &server.uri());
+
+    let out = run(
+        &config,
+        dir.path(),
+        &[
+            "jira",
+            "attachment",
+            "download",
+            "--issue",
+            "TEST-2",
+            "--dir",
+            "att",
+            "--force",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let att = dir.path().join("att");
+    assert_eq!(std::fs::read(att.join("Report.pdf")).unwrap(), b"UPPER");
+    assert_eq!(
+        std::fs::read(att.join("20002-report.pdf")).unwrap(),
+        b"lower!"
+    );
+    assert_eq!(std::fs::read_dir(&att).unwrap().count(), 2);
+}
+
 /// A server-supplied id that could alter a URL or a path fails only its own row.
 ///
 /// The two attachments deliberately share a filename: that is what makes the id

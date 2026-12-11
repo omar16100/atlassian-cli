@@ -3563,3 +3563,18 @@ a patch release. The release branch adds the `0.14.1 - 2026-11-21` section to
 the changelog, sets version 0.14.1 in the workspace and in the five internal
 dependency pins, corrects the status of the 0.14.0 plan and adds
 `docs/21112026_release_0_14_1_plan.md`. The tag `v0.14.0` is not moved.
+
+## 2026-12-11: issue #204, attachment download and api redirects
+
+Branch `fix/issue-204`. The Security workflow failed on `main`: `url` 2.5.8
+(RUSTSEC-2026-0592) and, newer than the CI run of 7 Dec 2026, `serde_json`
+1.0.154 (RUSTSEC-2026-0649, 0650, 0659). The branch has the two commits of
+PR #206 (`url` 2.5.9) and updates `serde_json` to 1.0.157. It has the two
+commits of PR #205 (Confluence `--output -`, default name, `--force`,
+`--page`), then fixes from the review: a filtered id in file names, the Jira
+file name rules through the new `commands/attachment_download.rs`, output
+through the renderer, `-o`, `<ID> --dir` as a usage error, and an exit 1 for a
+listing that stops early. The Jira bulk download now keeps names that differ
+only in case apart. `api` explains a redirect to another site and still does
+not follow it. See `docs/11122026_attachment_download_and_api_redirects.md`.
+
