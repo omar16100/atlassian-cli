@@ -93,6 +93,7 @@ once its work ships and the change is written up under "Features and changes".
 
 | Document | Date | What it covers |
 | --- | --- | --- |
+| [11122026_release_0_15_0_plan.md](11122026_release_0_15_0_plan.md) | 2026-12-11 | Release 0.15.0: the Confluence attachment download, the shared download rules, the api redirect error and four dependency advisories (#208, from #205 and #206); why a minor version, and the checks before and after the tag |
 | [11122026_issue_204_attachment_download_plan.md](11122026_issue_204_attachment_download_plan.md) | 2026-12-11 | Issue #204: the review of PR #205, PR #206 and the three newer `serde_json` advisories behind the failing Security workflow, the shared download module, and the decision not to follow a redirect to another site in `api` |
 | [21112026_release_0_14_1_plan.md](21112026_release_0_14_1_plan.md) | 2026-11-21 | Release 0.14.1: the same code as 0.14.0 with the corrected release workflow, because 0.14.0 reached crates.io only; the runner check before the tag and the release procedure |
 | [21112026_release_0_14_0_plan.md](21112026_release_0_14_0_plan.md) | 2026-11-21 | Release 0.14.0 (crates.io only, no GitHub Release: the macOS release jobs could not run): the seventeen pull requests #184 to #200, why a minor version (new commands, behaviour changes for scripts, two API crate changes), the grouped changelog, the lockfile correction, and the release procedure |

@@ -1,6 +1,6 @@
 # Plan: issue #204, attachment download and api redirects
 
-Status: in review in draft PR #208 on `fix/issue-204`.
+Status: shipped in v0.15.0 (PR #208).
 
 ## Context
 

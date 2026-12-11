@@ -3578,3 +3578,12 @@ listing that stops early. The Jira bulk download now keeps names that differ
 only in case apart. `api` explains a redirect to another site and still does
 not follow it. See `docs/11122026_attachment_download_and_api_redirects.md`.
 
+## 2026-12-11: release v0.15.0
+
+The owner asked for a review of PR #208 with the Fable model and a release.
+The review found no blocking issue; its fixes are in `ca8df0e` (control
+characters in download rows, bidirectional characters in file names). PR #208
+merged as `afd2e31`. The release branch promotes the changelog to
+`0.15.0 - 2026-12-11`, sets version 0.15.0 in the workspace and in the five
+internal dependency pins, and adds `docs/11122026_release_0_15_0_plan.md`.
+
