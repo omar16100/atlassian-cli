@@ -11,6 +11,14 @@ resolve. `git log` remains the complete record.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-11
+
+This release adds `--output -`, a default file name, `--force` and `--page` to
+`confluence attachment download`, explains a redirect to another site in `api`,
+and corrects four security advisories in dependencies. The `Changed` entries
+list the output that scripts can see change. Most of the Confluence work came
+from Georg Hildebrand (#205, #206).
+
 ### Added
 
 - `confluence attachment download --page <PAGE_ID> [--dir <DIR>]` downloads
@@ -920,7 +928,8 @@ in scripts.
 First release: a Rust CLI for Jira, Confluence and Bitbucket, distributed through
 cargo-dist with a Homebrew tap and a shell installer.
 
-[Unreleased]: https://github.com/omar16100/atlassian-cli/compare/v0.14.1...HEAD
+[Unreleased]: https://github.com/omar16100/atlassian-cli/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/omar16100/atlassian-cli/compare/v0.14.1...v0.15.0
 [0.14.1]: https://github.com/omar16100/atlassian-cli/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/omar16100/atlassian-cli/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/omar16100/atlassian-cli/compare/v0.12.0...v0.13.0
