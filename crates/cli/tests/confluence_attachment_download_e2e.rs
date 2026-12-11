@@ -733,3 +733,50 @@ async fn control_characters_in_the_title_do_not_reach_stdout() {
         PNG
     );
 }
+
+/// An id or an error body from the server with an escape sequence must not
+/// reach the terminal through the rows of `--page`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn control_characters_in_page_rows_do_not_reach_stdout() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path_matcher("/wiki/api/v2/pages/12345/attachments"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [
+                detail("x\u{1b}]0;PWNED\u{7}", "ok.svg", "/download/attachments/12345/ok.svg?version=1&api=v2"),
+                detail("att2", "bad.png", "/download/attachments/12345/bad.png?version=1&api=v2"),
+            ],
+            "_links": {}
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_matcher("/wiki/download/attachments/12345/ok.svg"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(SVG.to_vec()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_matcher("/wiki/download/attachments/12345/bad.png"))
+        .respond_with(ResponseTemplate::new(400).set_body_string("bad \u{1b}[31mRED"))
+        .mount(&server)
+        .await;
+    let dir = TempDir::new().unwrap();
+    let config = write_config(dir.path(), &server.uri());
+
+    let out = run(
+        &config,
+        dir.path(),
+        &["confluence", "attachment", "download", "--page", "12345"],
+    );
+
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!out.stdout.contains(&0x1b), "stdout: {:?}", out.stdout);
+    assert!(!out.stdout.contains(&0x07), "stdout: {:?}", out.stdout);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("x]0;PWNED"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("RED"),
+        "the error body is still shown: {stdout}"
+    );
+    assert_eq!(std::fs::read(dir.path().join("ok.svg")).unwrap(), SVG);
+}

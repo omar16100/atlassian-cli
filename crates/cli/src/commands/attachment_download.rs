@@ -24,6 +24,23 @@ const RESERVED_STEMS: [&str; 22] = [
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
+/// Invisible format characters: zero-width characters, direction marks, and
+/// the bidirectional embeddings, overrides and isolates. They are not control
+/// characters, but they change how a name looks: `x\u{202E}gnp.exe` shows as
+/// `xexe.png`.
+fn is_invisible_format(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// Remove the characters that can change the state of a terminal, or the way
+/// text shows on it, from a value that the server chose.
+pub(crate) fn printable(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| !c.is_control() && !is_invisible_format(*c))
+        .collect()
+}
+
 /// Most filesystems cap a single path component at 255 bytes.
 pub(crate) const MAX_FILENAME_BYTES: usize = 255;
 
@@ -69,6 +86,13 @@ fn guard_reserved(name: &str) -> String {
 /// Assemble `stem + suffix + ext` within the filesystem's per-component byte
 /// budget, trimming the stem (never the suffix) on a char boundary.
 fn fit_filename(stem: &str, suffix: &str, ext: &str) -> String {
+    // An extension that leaves no room for the suffix is dropped. Else
+    // `suffix + ext` alone can be longer than the limit, and the write fails.
+    let ext = if suffix.len() + ext.len() >= MAX_FILENAME_BYTES {
+        ""
+    } else {
+        ext
+    };
     let budget = MAX_FILENAME_BYTES.saturating_sub(suffix.len() + ext.len());
     let mut end = budget.min(stem.len());
     while end > 0 && !stem.is_char_boundary(end) {
@@ -109,12 +133,14 @@ pub(crate) fn safe_filename(raw: &str, fallback_id: &str) -> String {
     let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
     let cleaned: String = base
         .chars()
-        .filter(|c| !c.is_control() && !ILLEGAL_CHARS.contains(c))
+        .filter(|c| !c.is_control() && !is_invisible_format(*c) && !ILLEGAL_CHARS.contains(c))
         .collect();
     // Windows silently drops trailing dots and spaces, which would otherwise let
     // `evil.exe. ` land on disk as `evil.exe`.
     let trimmed = cleaned.trim().trim_end_matches(['.', ' ']).trim();
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+    // `-` is a valid name, but it is the stdout of `--output -`, and a file
+    // named `-` is hard to use in a shell.
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed == "-" {
         return fallback_name(fallback_id);
     }
     truncate_filename(&guard_reserved(trimmed))
@@ -217,9 +243,12 @@ pub(crate) struct DownloadRow {
 }
 
 impl DownloadRow {
+    // The id and the error come from the server. `printable` keeps escape
+    // sequences in them off the terminal. The filename is from
+    // `safe_filename`, which removed them already.
     pub(crate) fn ok(id: &str, filename: String, size: u64, path: &Path) -> Self {
         Self {
-            id: id.to_string(),
+            id: printable(id),
             filename,
             size,
             path: path.display().to_string(),
@@ -229,11 +258,11 @@ impl DownloadRow {
 
     pub(crate) fn failed(id: &str, filename: String, path: &str, err: &anyhow::Error) -> Self {
         Self {
-            id: id.to_string(),
+            id: printable(id),
             filename,
             size: 0,
             path: path.to_string(),
-            status: format!("failed: {err:#}"),
+            status: printable(&format!("failed: {err:#}")),
         }
     }
 }
@@ -555,6 +584,62 @@ mod tests {
     #[test]
     fn a_pipe_gets_every_byte() {
         assert!(check_terminal_output(false, b"\x89PNG\r\n\x1a\n\x00").is_ok());
+    }
+
+    // A server id or error body with an escape sequence must not reach the
+    // terminal through a row.
+    #[test]
+    fn rows_remove_control_characters_from_server_values() {
+        let row = DownloadRow::ok(
+            "x\u{1b}]0;PWNED\u{7}",
+            "a.png".to_string(),
+            1,
+            Path::new("a.png"),
+        );
+        assert_eq!(row.id, "x]0;PWNED");
+        let err = anyhow::anyhow!("body \u{1b}[31mRED").context("Failed to download attachment 7");
+        let row = DownloadRow::failed("7\u{202E}", "a.png".to_string(), "./a.png", &err);
+        assert_eq!(row.id, "7");
+        assert_eq!(
+            row.status,
+            "failed: Failed to download attachment 7: body [31mRED"
+        );
+    }
+
+    // `x\u{202E}gnp.exe` shows as `xexe.png`, but it is an `.exe` file.
+    #[test]
+    fn safe_filename_removes_bidi_and_zero_width_characters() {
+        assert_eq!(safe_filename("x\u{202E}gnp.exe", FALLBACK), "xgnp.exe");
+        assert_eq!(
+            safe_filename("a\u{200B}b\u{2066}c\u{FEFF}.txt", FALLBACK),
+            "abc.txt"
+        );
+        assert_eq!(safe_filename("\u{202E}", FALLBACK), "attachment-10001");
+    }
+
+    #[test]
+    fn safe_filename_does_not_name_a_file_dash() {
+        assert_eq!(safe_filename("-", FALLBACK), "attachment-10001");
+        assert_eq!(safe_filename("dir/-", FALLBACK), "attachment-10001");
+        assert_eq!(safe_filename("-rf.txt", FALLBACK), "-rf.txt");
+    }
+
+    // A 255-byte name with a 254-byte extension: the counter suffix plus that
+    // extension is longer than the limit, so the extension is dropped.
+    #[test]
+    fn unique_name_with_an_overlong_extension_stays_within_the_limit() {
+        let name = format!("a.{}", "b".repeat(253));
+        assert_eq!(name.len(), MAX_FILENAME_BYTES);
+        assert_eq!(safe_filename(&name, FALLBACK), name);
+        let mut used = used(&[name.as_str()]);
+        let second = used.claim(&name, "a");
+        let third = used.claim(&name, "a");
+        for out in [&second, &third] {
+            assert!(out.len() <= MAX_FILENAME_BYTES, "len was {}", out.len());
+            assert!(!out.is_empty());
+        }
+        assert_ne!(second.to_lowercase(), name.to_lowercase());
+        assert_ne!(third.to_lowercase(), second.to_lowercase());
     }
 
     #[test]

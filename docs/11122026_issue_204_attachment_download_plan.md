@@ -133,3 +133,9 @@ output into bug reports. The hint names `jira attachment download <ID>` for
   success message. Fixed for both commands. Low: `#PR_NUMBER` in the
   changelog, replaced after the pull request is open.
 - 11 Dec 2026: draft PR #208 opened. Changelog cites #208.
+- 11 Dec 2026: Fable review of #208 (owner request). No blocking issue.
+  Fixed: control characters in the `id` and `status` of rows, bidi and
+  zero-width characters in file names, a file named `-`, a generated name of
+  256 bytes, one long changelog line. Not changed: Unicode normalisation (a
+  documented limitation), and the base of a relative `Location` (a stopped
+  redirect always has an absolute one).

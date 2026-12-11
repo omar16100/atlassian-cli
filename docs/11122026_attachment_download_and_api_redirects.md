@@ -101,6 +101,12 @@ only when it is a plain id. Other attachment paths get the command with
 - The success message of a single download names the attachment ID and the
   file path, not the server file name, so control characters in that name do
   not reach the terminal.
+- The rows of `--issue` and `--page` remove control characters and invisible
+  format characters from the ID and the error text (`printable`).
+- `safe_filename` also removes zero-width and bidirectional format characters
+  (`x\u202Egnp.exe` showed as `xexe.png`), and gives the fallback name for a
+  name of `-`. A generated name drops an extension that leaves no room for the
+  counter, so it stays within 255 bytes.
 
 ## Limitations
 
@@ -123,10 +129,11 @@ only when it is a plain id. Other attachment paths get the command with
 - `commands::api` unit tests: the shown target, a relative `Location`, an
   invalid `Location`, statuses with no hint, and the typed command for each
   path form.
-- `crates/cli/tests/confluence_attachment_download_e2e.rs`: 16 tests (9 from
+- `crates/cli/tests/confluence_attachment_download_e2e.rs`: 17 tests (9 from
   PR #205, two changed for the Jira naming and the result rows), including a
   hostile id in `--page`, `--format json`, `-o`, `<ID> --dir x` as a usage
-  error, a listing that stops early, and an escape sequence in a title.
+  error, a listing that stops early, and escape sequences in a title, an id
+  and an error body.
 - `crates/api/src/download_tests.rs`: a send error after a redirect to a file
   service that does not answer has no redirect target URL in its text (a
   guard: reqwest 0.13 names the first URL), and a send error on the own site

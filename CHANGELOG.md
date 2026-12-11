@@ -44,8 +44,12 @@ resolve. `git log` remains the complete record.
   the cause included. (#208)
 - `jira attachment download <ID>` and `confluence attachment download <ID>`
   report the attachment ID and the file path, not the file name from the
-  server, so control characters in that name do not reach the terminal.
-  (#208)
+  server, so control characters in that name do not reach the terminal. The
+  rows of `--issue` and `--page` remove control characters from the ID and the
+  error. (#208)
+- Both download commands remove zero-width and bidirectional format
+  characters from a file name from the server (`x\u202Egnp.exe` showed as
+  `xexe.png`), and do not name a file `-`. (#208)
 
 ### Fixed
 
@@ -61,8 +65,8 @@ resolve. `git log` remains the complete record.
   it. (#206)
 - Update `serde_json` to 1.0.157 to correct RUSTSEC-2026-0649 (a `RawValue`
   read from a map skipped the JSON check), RUSTSEC-2026-0650 (a stack overflow
-  when a `Value` is parsed from untrusted input) and RUSTSEC-2026-0659 (a non-UTF-8 error message for
-  a `bool` map key). (#208)
+  when a `Value` is parsed from untrusted input) and RUSTSEC-2026-0659 (a
+  non-UTF-8 error message for a `bool` map key). (#208)
 
 ## [0.14.1] - 2026-11-21
 
