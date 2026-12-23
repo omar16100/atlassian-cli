@@ -1,6 +1,6 @@
 # bb pr get lists who approved the pull request
 
-Status: in progress on `feature/bb-pr-get-approvers` (issue #214).
+Status: in review in PR #215 (issue #214).
 
 ## Problem
 
