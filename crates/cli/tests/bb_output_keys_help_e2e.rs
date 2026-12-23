@@ -62,9 +62,17 @@ fn pr_list_help_lists_the_output_keys() {
 fn pr_get_help_lists_the_output_keys_and_the_reviewer_keys() {
     let help = long_help(&["bitbucket", "pr", "get"]);
     let keys = key_names(&help);
-    for key in ["id", "source", "destination", "approvals", "reviewers"] {
+    for key in [
+        "id",
+        "source",
+        "destination",
+        "approvals",
+        "approvers",
+        "reviewers",
+    ] {
         assert!(keys.iter().any(|k| k == key), "{key} is not in {keys:?}");
     }
+    assert!(help.contains("Keys of each `approvers` entry:"), "{help}");
     assert!(help.contains("Keys of each `reviewers` entry:"), "{help}");
     assert!(help.contains("  participated_on  "), "{help}");
 }

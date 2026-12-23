@@ -131,6 +131,29 @@ fn reviewer_rows(participants: &[Participant], show_all: bool) -> Vec<ReviewerRo
         .collect()
 }
 
+#[derive(Serialize)]
+struct ApproverRow<'a> {
+    name: &'a str,
+    uuid: &'a str,
+    role: &'a str,
+    participated_on: &'a str,
+}
+
+/// Build the approver rows for every participant who approved the pull request,
+/// regardless of role (`REVIEWER` or `PARTICIPANT`).
+fn approver_rows(participants: &[Participant]) -> Vec<ApproverRow<'_>> {
+    participants
+        .iter()
+        .filter(|p| p.approved)
+        .map(|p| ApproverRow {
+            name: p.user.display_name.as_str(),
+            uuid: p.user.uuid.as_deref().unwrap_or(""),
+            role: p.role.as_str(),
+            participated_on: p.participated_on.as_deref().unwrap_or(""),
+        })
+        .collect()
+}
+
 #[derive(Deserialize)]
 struct Comment {
     id: i64,
@@ -403,6 +426,9 @@ pub(super) struct PrView<'a> {
     tasks: String,
     /// Kept for the table, which cannot show a nested list.
     approvals: String,
+    /// Every participant who approved the pull request, whatever their role.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    approvers: Vec<ApproverRow<'a>>,
     /// Who the reviewers are and where each stands.
     ///
     /// The count above answered "how many approved" and nothing else: not
@@ -422,6 +448,10 @@ pub(super) fn pr_view<'a>(
     format: OutputFormat,
 ) -> PrView<'a> {
     let approvals = participants.iter().filter(|part| part.approved).count();
+    let approvers = match format {
+        OutputFormat::Markdown => Vec::new(),
+        _ => approver_rows(participants),
+    };
     let reviewers = match format {
         OutputFormat::Markdown => Vec::new(),
         _ => reviewer_rows(participants, false),
@@ -439,6 +469,7 @@ pub(super) fn pr_view<'a>(
         comments: pr.comment_count.map(|c| c.to_string()).unwrap_or_default(),
         tasks: pr.task_count.map(|t| t.to_string()).unwrap_or_default(),
         approvals: approvals.to_string(),
+        approvers,
         reviewers,
     }
 }
@@ -1626,6 +1657,101 @@ mod tests {
 
         assert!(reviewer_rows(&participants, false).is_empty());
         assert_eq!(reviewer_rows(&participants, true).len(), 1);
+    }
+
+    #[test]
+    fn test_approver_rows_includes_approved_reviewers_and_participants() {
+        let mut participants = sample_participants();
+        participants.push(participant(
+            "Pat Taylor",
+            "PARTICIPANT",
+            true,
+            Some("approved"),
+            Some("2025-01-03T09:00:00Z"),
+        ));
+        let rows = approver_rows(&participants);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "Jane Doe");
+        assert_eq!(rows[0].role, "REVIEWER");
+        assert_eq!(rows[0].participated_on, "2026-08-10T12:00:00Z");
+        assert_eq!(rows[1].name, "Pat Taylor");
+        assert_eq!(rows[1].role, "PARTICIPANT");
+        assert_eq!(rows[1].participated_on, "2025-01-03T09:00:00Z");
+    }
+
+    #[test]
+    fn test_approver_rows_empty_when_no_approvals() {
+        let participants = vec![
+            participant("Alex Lee", "REVIEWER", false, None, None),
+            participant(
+                "John Smith",
+                "REVIEWER",
+                false,
+                Some("changes_requested"),
+                Some("2025-01-02T12:00:00Z"),
+            ),
+        ];
+        assert!(approver_rows(&participants).is_empty());
+    }
+
+    #[test]
+    fn test_approver_rows_defaults_missing_uuid_and_participated_on() {
+        let participants = vec![Participant {
+            approved: true,
+            user: User {
+                display_name: "Casey Kim".to_string(),
+                uuid: None,
+            },
+            role: "PARTICIPANT".to_string(),
+            state: None,
+            participated_on: None,
+        }];
+        let rows = approver_rows(&participants);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "Casey Kim");
+        assert_eq!(rows[0].uuid, "");
+        assert_eq!(rows[0].role, "PARTICIPANT");
+        assert_eq!(rows[0].participated_on, "");
+    }
+
+    #[test]
+    fn test_pr_view_approvers_matches_approvals_and_omits_in_markdown() {
+        let participants = vec![
+            participant(
+                "Jane Doe",
+                "REVIEWER",
+                true,
+                Some("approved"),
+                Some("2025-01-01T10:00:00Z"),
+            ),
+            participant(
+                "Pat Taylor",
+                "PARTICIPANT",
+                true,
+                Some("approved"),
+                Some("2025-01-03T09:00:00Z"),
+            ),
+        ];
+        let pr: PullRequest = serde_json::from_value(serde_json::json!({
+            "id": 7,
+            "title": "Demo",
+            "state": "OPEN",
+            "author": {"display_name": "Author", "uuid": "{a-1}"},
+            "source": {"branch": {"name": "feat"}},
+            "destination": {"branch": {"name": "main"}}
+        }))
+        .unwrap();
+
+        let json_view =
+            serde_json::to_value(pr_view(&pr, &participants, OutputFormat::Json)).unwrap();
+        assert_eq!(json_view["approvals"], "2");
+        assert_eq!(json_view["approvers"].as_array().unwrap().len(), 2);
+        assert_eq!(json_view["reviewers"].as_array().unwrap().len(), 1);
+
+        let md_view =
+            serde_json::to_value(pr_view(&pr, &participants, OutputFormat::Markdown)).unwrap();
+        assert_eq!(md_view["approvals"], "2");
+        assert!(md_view.get("approvers").is_none());
     }
 
     #[test]
