@@ -69,7 +69,20 @@ pub(super) const PR_GET: &[Key] = &[
     key("comments", "string", "Comment count as text"),
     key("tasks", "string", "Task count as text"),
     key("approvals", "string", "Count of approvals as text"),
+    optional("approvers", "list", "Absent when there are no approvals"),
     optional("reviewers", "list", "Absent when there are no reviewers"),
+];
+
+/// One entry of `approvers` in `pr get`.
+pub(super) const PR_APPROVER: &[Key] = &[
+    key("name", "string", "Display name"),
+    key("uuid", "string", "The value that --reviewers accepts"),
+    key("role", "string", "REVIEWER or PARTICIPANT"),
+    key(
+        "participated_on",
+        "string",
+        "Timestamp, empty when not reported",
+    ),
 ];
 
 /// One entry of `reviewers` in `pr get`.
@@ -191,8 +204,10 @@ pub(super) fn pr_get_help() -> String {
     format!(
         "Get pull request details.\n\n\
          Output keys (-f json, -f yaml):\n{}\n\n\
+         Keys of each `approvers` entry:\n{}\n\n\
          Keys of each `reviewers` entry:\n{}\n\n{}",
         key_lines(PR_GET),
+        key_lines(PR_APPROVER),
         key_lines(PR_REVIEWER),
         raw_shape_note("/2.0/repositories/<workspace>/<repo>/pullrequests/<id>")
     )
@@ -303,13 +318,15 @@ mod tests {
         let (pr, participants) = pull_request(true);
         let view = serde_json::to_value(pr_view(&pr, &participants, OutputFormat::Json)).unwrap();
         assert_documented(&view, PR_GET, true, "pr get");
+        assert_documented(&view["approvers"][0], PR_APPROVER, true, "pr get approvers");
         assert_documented(&view["reviewers"][0], PR_REVIEWER, true, "pr get reviewers");
         assert_eq!(view["comments"], "3", "a count as text");
 
-        // `reviewers` is the one optional key: absent when the list is empty.
+        // `approvers` and `reviewers` are the optional keys: absent when the list is empty.
         let (pr, participants) = pull_request(false);
         let view = serde_json::to_value(pr_view(&pr, &participants, OutputFormat::Json)).unwrap();
         assert_documented(&view, PR_GET, false, "pr get with no reviewers");
+        assert!(view.get("approvers").is_none(), "{view}");
         assert!(view.get("reviewers").is_none(), "{view}");
     }
 
@@ -357,7 +374,7 @@ mod tests {
     fn each_help_text_lists_each_key_of_its_table() {
         for (help, tables) in [
             (pr_list_help(), vec![PR_LIST]),
-            (pr_get_help(), vec![PR_GET, PR_REVIEWER]),
+            (pr_get_help(), vec![PR_GET, PR_APPROVER, PR_REVIEWER]),
             (pipeline_list_help(), vec![PIPELINE_LIST]),
             (pipeline_get_help(), vec![PIPELINE_GET]),
             (pipeline_steps_help(), vec![PIPELINE_STEP]),

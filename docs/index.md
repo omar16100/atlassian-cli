@@ -45,6 +45,7 @@ changes made, newest last; `docs/todo.md` is the forward-looking roadmap.
 
 | Document | Date | What it covers |
 | --- | --- | --- |
+| [23122026_bb_pr_get_approvers.md](23122026_bb_pr_get_approvers.md) | 2026-12-23 | `bb pr get` gets an `approvers` list with every participant who approved, whatever their role, so the names are no longer lost when only a count is shown; design approved, not yet implemented |
 | [11122026_attachment_download_and_api_redirects.md](11122026_attachment_download_and_api_redirects.md) | 2026-12-11 | `confluence attachment download` gets `--output -`, a default file name, `--force`, `-o` and `--page <ID> --dir <DIR>` (from PR #205); the Jira and Confluence downloads share one set of file name rules (filtered ids, case-insensitive duplicates, binary refused for a terminal); `api` explains a redirect to another site and names the typed command, and still does not follow it |
 | [20112026_quiet_default_logging.md](20112026_quiet_default_logging.md) | 2026-11-20 | The default log level is `warn`, so a successful command writes nothing to stderr and `2>&1` no longer puts `INFO` lines into JSON; `RUST_LOG=info` and `--debug` show them; `auth login` and `auth logout` confirm on stdout |
 | [20112026_bb_repo_flag.md](20112026_bb_repo_flag.md) | 2026-11-20 | `--repo` was rejected by `bb pr`, `bb branch`, `bb commit` and the other Bitbucket repository commands: each one now accepts `[REPO]`, `--repo` and the Git remote with the rules of the pipeline commands, and commands that delete do not read the Git remote |

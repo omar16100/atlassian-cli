@@ -3587,3 +3587,11 @@ merged as `afd2e31`. The release branch promotes the changelog to
 `0.15.0 - 2026-12-11`, sets version 0.15.0 in the workspace and in the five
 internal dependency pins, and adds `docs/11122026_release_0_15_0_plan.md`.
 
+## 2026-12-23: bb pr get approvers (#214)
+
+Branch `feature/bb-pr-get-approvers`. `bb pr get` now returns an `approvers`
+list alongside `approvals` and `reviewers`, containing every participant with
+`approved == true` (both `REVIEWER` and `PARTICIPANT` roles) with `name`,
+`uuid`, `role`, and `participated_on`. Updated `output_keys.rs` and `--help`
+e2e tests. See `docs/23122026_bb_pr_get_approvers.md`.
+

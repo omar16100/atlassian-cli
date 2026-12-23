@@ -11,6 +11,13 @@ resolve. `git log` remains the complete record.
 
 ## [Unreleased]
 
+### Added
+
+- `bitbucket pr get` now includes an `approvers` list alongside `approvals` and
+  `reviewers`, listing every participant who approved the pull request
+  (`REVIEWER` or `PARTICIPANT`) with `name`, `uuid`, `role`, and
+  `participated_on`. Omitted when empty or in markdown output. (#214)
+
 ## [0.15.0] - 2026-12-11
 
 This release adds `--output -`, a default file name, `--force` and `--page` to
