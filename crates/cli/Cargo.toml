@@ -34,7 +34,7 @@ url.workspace = true
 csv = "1.4.0"
 reqwest = { workspace = true, features = ["multipart"] }
 jiff.workspace = true
-rpassword = "7"
+rpassword = "8"
 htmd.workspace = true
 pulldown-cmark.workspace = true
 
